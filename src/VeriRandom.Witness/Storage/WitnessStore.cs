@@ -85,6 +85,38 @@ public sealed class WitnessStore
                 ON proofs(client_id, chain_index);
             CREATE INDEX IF NOT EXISTS ix_proofs_client
                 ON proofs(client_id);
+
+            CREATE TABLE IF NOT EXISTS own_clients (
+                client_id   TEXT PRIMARY KEY,
+                head_index  INTEGER NOT NULL DEFAULT 0,
+                head_hash   TEXT NOT NULL DEFAULT '',
+                breaks      INTEGER NOT NULL DEFAULT 0,
+                updated_at  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS own_proofs (
+                proof_id          TEXT PRIMARY KEY,
+                client_id         TEXT NOT NULL,
+                own_index         INTEGER NULL,
+                own_hash          TEXT NOT NULL,
+                up_chain_index    INTEGER NOT NULL,
+                up_chain_hash     TEXT NOT NULL,
+                up_proof_hash     TEXT NOT NULL,
+                pulse_index       INTEGER NOT NULL,
+                sequence          INTEGER NOT NULL,
+                timestamp_token   TEXT NULL,
+                receipt           TEXT NOT NULL,
+                chain_status      TEXT NOT NULL,
+                head_after_index  INTEGER NOT NULL,
+                head_after_hash   TEXT NOT NULL,
+                breaks_after      INTEGER NOT NULL,
+                attested_at       TEXT NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_own_proofs_client_index
+                ON own_proofs(client_id, own_index);
+            CREATE INDEX IF NOT EXISTS ix_own_proofs_client
+                ON own_proofs(client_id);
             """;
         command.ExecuteNonQuery();
 
@@ -308,6 +340,239 @@ public sealed class WitnessStore
         }
     }
 
+    public async Task<OwnAttestResult> AttestOwnAsync(
+        string clientId,
+        OwnProof own,
+        string ownChainHash,
+        string keyId,
+        Func<OwnWitnessReceipt, string> signReceipt,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(own);
+        ArgumentNullException.ThrowIfNull(signReceipt);
+
+        if (own.Up is null || own.Beacon is null || own.Chain is null)
+            throw new WitnessValidationException("own_proof_incomplete", "own.up, own.beacon and own.chain are required.");
+
+        var gate = _clientGates.GetOrAdd(clientId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var connection = Open();
+            using var transaction = connection.BeginTransaction();
+
+            var existing = await FindOwnProofAsync(connection, transaction, own.ProofId, cancellationToken)
+                .ConfigureAwait(false);
+            if (existing is not null)
+            {
+                if (!string.Equals(existing.OwnHash, ownChainHash, StringComparison.Ordinal))
+                {
+                    throw new WitnessValidationException(
+                        "own_proof_id_conflict",
+                        "This ProofId already has a different Own proof.",
+                        409);
+                }
+
+                return new OwnAttestResult(
+                    existing.Receipt,
+                    keyId,
+                    new WitnessChainAnchor
+                    {
+                        Status = "duplicate",
+                        HeadIndex = existing.HeadAfterIndex,
+                        HeadHash = existing.HeadAfterHash,
+                        Breaks = existing.BreaksAfter
+                    },
+                    "duplicate");
+            }
+
+            var up = await FindUpProofForOwnAsync(connection, transaction, clientId, own.ProofId, cancellationToken)
+                .ConfigureAwait(false);
+            if (up is null || up.ChainIndex is null || string.IsNullOrEmpty(up.ChainHash))
+            {
+                throw new WitnessValidationException(
+                    "up_not_anchored",
+                    "Attest the Up proof before submitting its Own proof.");
+            }
+
+            if (own.Up.ChainIndex != up.ChainIndex.Value
+                || !string.Equals(own.Up.ChainHash, up.ChainHash, StringComparison.Ordinal)
+                || !string.Equals(own.Up.ProofHash, up.ProofHash, StringComparison.Ordinal))
+            {
+                throw new WitnessValidationException(
+                    "up_reference_mismatch",
+                    "own.up does not match the anchored Up proof.");
+            }
+
+            var ownClient = await FindOwnClientAsync(connection, transaction, clientId, cancellationToken)
+                .ConfigureAwait(false);
+
+            var headIndex = ownClient?.HeadIndex ?? 0;
+            var headHash = ownClient?.HeadHash ?? string.Empty;
+            var breaks = ownClient?.Breaks ?? 0;
+            var chain = own.Chain;
+            var status = "genesis";
+            long? ownIndex = null;
+
+            if (chain.Index <= 0)
+                throw new WitnessValidationException("own_chain_index_invalid", "own.chain.index must be positive.");
+
+            var previousHash = chain.PrevHash ?? string.Empty;
+            var selfHash = chain.SelfHash ?? string.Empty;
+            var expected = WitnessOwnChain.ComputeSelfHash(
+                chain.Index,
+                previousHash,
+                own.Up.ChainIndex,
+                own.Up.ChainHash,
+                own.Beacon.PulseIndex,
+                own.Beacon.Sequence);
+
+            if (!CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.ASCII.GetBytes(expected),
+                    System.Text.Encoding.ASCII.GetBytes(selfHash))
+                || !string.Equals(selfHash, ownChainHash, StringComparison.Ordinal))
+            {
+                throw new WitnessValidationException(
+                    "own_chain_hash_mismatch",
+                    "own.chain.selfHash does not match the submitted Own proof.");
+            }
+
+            ownIndex = chain.Index;
+
+            if (ownClient is null)
+            {
+                if (chain.Index == 1 && previousHash.Length == 0)
+                {
+                    status = "genesis";
+                }
+                else
+                {
+                    status = "gap";
+                    breaks++;
+                }
+
+                headIndex = chain.Index;
+                headHash = selfHash;
+            }
+            else if (chain.Index > headIndex)
+            {
+                if (chain.Index == headIndex + 1)
+                {
+                    if (string.Equals(previousHash, headHash, StringComparison.Ordinal))
+                    {
+                        status = "continuous";
+                    }
+                    else
+                    {
+                        status = "broken";
+                        breaks++;
+                    }
+                }
+                else
+                {
+                    status = "gap";
+                    breaks++;
+                }
+
+                headIndex = chain.Index;
+                headHash = selfHash;
+            }
+            else if (chain.Index == headIndex)
+            {
+                status = "conflict";
+                breaks++;
+            }
+            else
+            {
+                status = "behind";
+                breaks++;
+            }
+
+            var anchor = new WitnessChainAnchor
+            {
+                Status = status,
+                HeadIndex = headIndex,
+                HeadHash = headHash,
+                Breaks = breaks
+            };
+
+            var attestedAt = DateTimeOffset.UtcNow;
+            var receipt = new OwnWitnessReceipt
+            {
+                ProofId = own.ProofId,
+                OwnChainHash = selfHash,
+                UpChainHash = own.Up.ChainHash,
+                UpProofHash = own.Up.ProofHash,
+                PulseIndex = own.Beacon.PulseIndex,
+                Sequence = own.Beacon.Sequence,
+                KeyId = keyId,
+                AttestedAtUtc = attestedAt,
+                Role = "server-own-anchor"
+            };
+
+            var token = signReceipt(receipt);
+            var storedOwnIndex = status is "behind" or "conflict" ? null : ownIndex;
+
+            await InsertOwnProofAsync(
+                    connection,
+                    transaction,
+                    clientId,
+                    own,
+                    storedOwnIndex,
+                    selfHash,
+                    token,
+                    status,
+                    headIndex,
+                    headHash,
+                    breaks,
+                    attestedAt,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            var headChanged = status is "genesis" or "continuous" or "gap" or "broken";
+            var breaksChanged = status is "broken" or "gap" or "conflict" or "behind";
+
+            if (headChanged || breaksChanged)
+            {
+                await UpsertOwnClientAsync(
+                        connection,
+                        transaction,
+                        clientId,
+                        headIndex,
+                        headHash,
+                        breaks,
+                        attestedAt,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            _logger.LogInformation(
+                "Own proof anchored. ProofId={ProofId}, ClientId={ClientId}, ChainStatus={ChainStatus}, Head={HeadIndex}",
+                own.ProofId,
+                clientId,
+                status,
+                headIndex);
+
+            return new OwnAttestResult(token, keyId, anchor, status);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<ChainHeads> GetChainHeadsAsync(string clientId, CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        var up = await ReadUpHeadAsync(connection, transaction, clientId, cancellationToken).ConfigureAwait(false);
+        var own = await ReadOwnHeadAsync(connection, transaction, clientId, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new ChainHeads(up, own);
+    }
+
     private SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connectionString);
@@ -444,6 +709,234 @@ public sealed class WitnessStore
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    private static async Task<StoredOwnProof?> FindOwnProofAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        Guid proofId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT own_hash, receipt, head_after_index, head_after_hash, breaks_after
+            FROM own_proofs
+            WHERE proof_id = $proofId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$proofId", proofId.ToString("D"));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new StoredOwnProof(
+            reader.GetString(0),
+            reader.GetString(1),
+            reader.GetInt64(2),
+            reader.GetString(3),
+            reader.GetInt32(4));
+    }
+
+    private static async Task<StoredUpProof?> FindUpProofForOwnAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string clientId,
+        Guid proofId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT chain_index, chain_hash, proof_hash
+            FROM proofs
+            WHERE proof_id = $proofId AND client_id = $clientId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$proofId", proofId.ToString("D"));
+        command.Parameters.AddWithValue("$clientId", clientId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new StoredUpProof(
+            reader.IsDBNull(0) ? null : reader.GetInt64(0),
+            reader.IsDBNull(1) ? null : reader.GetString(1),
+            reader.GetString(2));
+    }
+
+    private static async Task<OwnChainState?> FindOwnClientAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string clientId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT head_index, head_hash, breaks
+            FROM own_clients
+            WHERE client_id = $clientId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$clientId", clientId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new OwnChainState(
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetInt32(2));
+    }
+
+    private static async Task InsertOwnProofAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string clientId,
+        OwnProof own,
+        long? ownIndex,
+        string ownHash,
+        string receipt,
+        string chainStatus,
+        long headAfterIndex,
+        string headAfterHash,
+        int breaksAfter,
+        DateTimeOffset attestedAt,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO own_proofs (
+                proof_id, client_id, own_index, own_hash,
+                up_chain_index, up_chain_hash, up_proof_hash,
+                pulse_index, sequence, timestamp_token,
+                receipt, chain_status, head_after_index, head_after_hash,
+                breaks_after, attested_at)
+            VALUES (
+                $proofId, $clientId, $ownIndex, $ownHash,
+                $upChainIndex, $upChainHash, $upProofHash,
+                $pulseIndex, $sequence, $timestampToken,
+                $receipt, $chainStatus, $headAfterIndex, $headAfterHash,
+                $breaksAfter, $attestedAt);
+            """;
+        command.Parameters.AddWithValue("$proofId", own.ProofId.ToString("D"));
+        command.Parameters.AddWithValue("$clientId", clientId);
+        command.Parameters.AddWithValue("$ownIndex", (object?)ownIndex ?? DBNull.Value);
+        command.Parameters.AddWithValue("$ownHash", ownHash);
+        command.Parameters.AddWithValue("$upChainIndex", own.Up.ChainIndex);
+        command.Parameters.AddWithValue("$upChainHash", own.Up.ChainHash);
+        command.Parameters.AddWithValue("$upProofHash", own.Up.ProofHash);
+        command.Parameters.AddWithValue("$pulseIndex", own.Beacon.PulseIndex);
+        command.Parameters.AddWithValue("$sequence", own.Beacon.Sequence);
+        command.Parameters.AddWithValue("$timestampToken", (object?)own.TimestampToken ?? DBNull.Value);
+        command.Parameters.AddWithValue("$receipt", receipt);
+        command.Parameters.AddWithValue("$chainStatus", chainStatus);
+        command.Parameters.AddWithValue("$headAfterIndex", headAfterIndex);
+        command.Parameters.AddWithValue("$headAfterHash", headAfterHash);
+        command.Parameters.AddWithValue("$breaksAfter", breaksAfter);
+        command.Parameters.AddWithValue("$attestedAt", attestedAt.ToString("O", CultureInfo.InvariantCulture));
+
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task UpsertOwnClientAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string clientId,
+        long headIndex,
+        string headHash,
+        int breaks,
+        DateTimeOffset updatedAt,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO own_clients (client_id, head_index, head_hash, breaks, updated_at)
+            VALUES ($clientId, $headIndex, $headHash, $breaks, $updatedAt)
+            ON CONFLICT(client_id) DO UPDATE SET
+                head_index = excluded.head_index,
+                head_hash = excluded.head_hash,
+                breaks = excluded.breaks,
+                updated_at = excluded.updated_at;
+            """;
+        command.Parameters.AddWithValue("$clientId", clientId);
+        command.Parameters.AddWithValue("$headIndex", headIndex);
+        command.Parameters.AddWithValue("$headHash", headHash);
+        command.Parameters.AddWithValue("$breaks", breaks);
+        command.Parameters.AddWithValue("$updatedAt", updatedAt.ToString("O", CultureInfo.InvariantCulture));
+
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<ChainHeadState?> ReadUpHeadAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string clientId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT head_index, head_hash, breaks, updated_at
+            FROM clients
+            WHERE client_id = $clientId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$clientId", clientId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new ChainHeadState(
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetInt32(2),
+            0,
+            TryParseTimestamp(reader.GetString(3)));
+    }
+
+    private static async Task<ChainHeadState?> ReadOwnHeadAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string clientId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT head_index, head_hash, breaks, updated_at
+            FROM own_clients
+            WHERE client_id = $clientId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$clientId", clientId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new ChainHeadState(
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetInt32(2),
+            0,
+            TryParseTimestamp(reader.GetString(3)));
+    }
+
+    private static DateTimeOffset TryParseTimestamp(string value) =>
+        DateTimeOffset.TryParse(
+            value,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var parsed)
+            ? parsed
+            : default;
+
     private static string ResolveDatabasePath(string configuredPath, string contentRootPath) =>
         Path.GetFullPath(Path.IsPathRooted(configuredPath)
             ? configuredPath
@@ -456,5 +949,19 @@ public sealed class WitnessStore
         string HeadAfterHash,
         int BreaksAfter);
 
+    private sealed record StoredOwnProof(
+        string OwnHash,
+        string Receipt,
+        long HeadAfterIndex,
+        string HeadAfterHash,
+        int BreaksAfter);
+
+    private sealed record StoredUpProof(
+        long? ChainIndex,
+        string? ChainHash,
+        string ProofHash);
+
     private sealed record ClientChainState(long HeadIndex, string HeadHash, int Breaks);
+
+    private sealed record OwnChainState(long HeadIndex, string HeadHash, int Breaks);
 }

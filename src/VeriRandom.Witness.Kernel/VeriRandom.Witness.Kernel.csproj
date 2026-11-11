@@ -13,6 +13,7 @@
   <ItemGroup>
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\DrawProof.cs" Link="Shared\DrawProof.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\GateEvidence.cs" Link="Shared\GateEvidence.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\OwnProof.cs" Link="Shared\OwnProof.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\VerificationDrawKind.cs" Link="Shared\VerificationDrawKind.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\VerificationProofMode.cs" Link="Shared\VerificationProofMode.cs" />
 

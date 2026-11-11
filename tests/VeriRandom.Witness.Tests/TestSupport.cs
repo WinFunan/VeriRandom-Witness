@@ -84,6 +84,61 @@ internal static class TestProofs
 
         return proof;
     }
+
+    internal static OwnProof CreateOwn(
+        DrawProof upProof,
+        long ownIndex,
+        string previousHash,
+        long pulseIndex = 123,
+        long sequence = 0)
+    {
+        var upChain = upProof.Chain
+                      ?? throw new InvalidOperationException("Own proof tests require a chained Up proof.");
+        var upProofHash = AttestedProofHash.Compute(upProof);
+        var beacon = new DrawProofBeacon
+        {
+            Provider = "nist-beacon-v2",
+            Endpoint = "https://beacon.nist.gov/beacon/2.0/pulse/last",
+            PulseIndex = pulseIndex,
+            ChainIndex = 1,
+            PeriodSeconds = 60,
+            PulseTimeStamp = new DateTimeOffset(2026, 1, 2, 3, 4, 0, TimeSpan.Zero),
+            OutputValue = "00",
+            SignatureValue = "00",
+            CertificateId = "test",
+            CipherSuite = 0,
+            BeaconSources = ["nist-beacon-v2"],
+            Sequence = sequence,
+            Derivation = "test"
+        };
+        var selfHash = WitnessOwnChain.ComputeSelfHash(
+            ownIndex,
+            previousHash,
+            upChain.Index,
+            upChain.SelfHash,
+            pulseIndex,
+            sequence);
+
+        return new OwnProof
+        {
+            ProofId = upProof.ProofId,
+            CreatedAtUtc = upProof.CreatedAtUtc,
+            Up = new OwnProofUpReference
+            {
+                ChainIndex = upChain.Index,
+                ChainHash = upChain.SelfHash,
+                ProofHash = upProofHash
+            },
+            Beacon = beacon,
+            Chain = new OwnProofChain
+            {
+                FormatVersion = 1,
+                Index = ownIndex,
+                PrevHash = previousHash,
+                SelfHash = selfHash
+            }
+        };
+    }
 }
 
 /// <summary>
@@ -143,7 +198,10 @@ internal sealed class TestSigningKeyProvider : ISigningKeyProvider, IDisposable
 
 internal static class ReceiptVerifier
 {
-    internal static WitnessReceipt Verify(string token, TestSigningKeyProvider key)
+    internal static WitnessReceipt Verify(string token, TestSigningKeyProvider key) =>
+        VerifyToken<WitnessReceipt>(token, key);
+
+    internal static T VerifyToken<T>(string token, TestSigningKeyProvider key)
     {
         var parts = token.Split('.');
         Assert.Equal(2, parts.Length);
@@ -153,7 +211,7 @@ internal static class ReceiptVerifier
 
         Assert.True(key.Verify(payload, signature));
 
-        return JsonSerializer.Deserialize<WitnessReceipt>(payload, WitnessJson.Options)
+        return JsonSerializer.Deserialize<T>(payload, WitnessJson.Options)
                ?? throw new InvalidDataException("Receipt payload could not be decoded.");
     }
 }

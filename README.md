@@ -7,6 +7,8 @@
 已实现：
 
 - `POST /v1/proofs/attest`：普通 `OfflineReproducible` 证明的重放、校验、签名、链锚
+- `POST /v1/own-proofs/attest`：Own 参考链节点锚定，要求对应的 Up 证明已锚定
+- `GET /v1/chains/head`、`GET /v1/chains/{clientId}`：显式查询 Up / Own 链头
 - `GET /v1/keys`：`keyId` 和 SPKI 公钥（用于填进客户端）
 - `GET /healthz`：数据库和密钥健康检查
 - SQLite 幂等存储：`proofId` 重复提交返回原回执
@@ -118,6 +120,77 @@ Content-Type: application/json
 { "error": "proof_inconsistent", "detail": "..." }
 ```
 
+### `POST /v1/own-proofs/attest`
+
+请求头与普通存证相同：
+
+```text
+X-SecRandom-Client-Id: <guid>
+Content-Type: application/json
+```
+
+请求体：客户端导出的 `*.ownproof.json` 内容（`OwnProof`）。
+
+服务端会：
+
+1. 重算 `own.chain.selfHash`
+2. 确认同一个 `clientId` 下的 Up 证明已经锚定
+3. 校验 `own.up.chainIndex` / `own.up.chainHash` / `own.up.proofHash` 与已存储的 Up 节点一致
+4. 推进 Own 链头，并返回签名回执（`role = "server-own-anchor"`）
+
+响应：
+
+```json
+{
+  "token": "<base64url-payload>.<base64url-der-signature>",
+  "keyId": "p256-...",
+  "chain": {
+    "status": "continuous",
+    "headIndex": 2,
+    "headHash": "...",
+    "breaks": 0
+  }
+}
+```
+
+常见错误：`up_not_anchored`、`up_reference_mismatch`、`own_chain_hash_mismatch`、`own_proof_id_conflict`。
+
+> Own 链是参考链，不是公平性输入。它只声明“这一轮的种子可以用外部信标核对”，不能替代 Up 证明的重放。
+
+### `GET /v1/chains/head`
+
+请求头：
+
+```text
+X-SecRandom-Client-Id: <guid>
+```
+
+也可以按客户端 ID 查询：`GET /v1/chains/{clientId}`。
+
+响应：
+
+```json
+{
+  "clientId": "...",
+  "up": {
+    "headIndex": 2,
+    "headHash": "...",
+    "breaks": 0,
+    "retainedFromIndex": 0,
+    "updatedAtUtc": "2026-11-11T..."
+  },
+  "own": {
+    "headIndex": 2,
+    "headHash": "...",
+    "breaks": 0,
+    "retainedFromIndex": 0,
+    "updatedAtUtc": "2026-11-11T..."
+  }
+}
+```
+
+没有对应链时该字段为 `null`。
+
 ### `GET /v1/keys`
 
 ```json
@@ -134,6 +207,29 @@ Content-Type: application/json
 ### `GET /healthz`
 
 数据库可读且密钥已加载时返回 200；否则返回 503。
+
+## 客户端如何提交 Own 证明
+
+客户端正常调用 `POST /v1/proofs/attest` 提交 Up 证明；成功后，如果同一个证明存在同名的 `*.ownproof.json`，再把它 POST 到：
+
+```text
+POST /v1/own-proofs/attest
+X-SecRandom-Client-Id: <同一个 client id>
+```
+
+顺序很重要：Own 证明必须在对应的 Up 证明锚定之后提交。Up 还在重试队列里时，Own 会返回 `up_not_anchored`，客户端应稍后重试，而不是把它当成永久失败。
+
+手工验证示例：
+
+```powershell
+$clientId = "<device-uuid>"
+$own = Get-Content "C:\path\to\proof.ownproof.json" -Raw
+Invoke-RestMethod -Method Post `
+  -Uri "https://witness.example.com/v1/own-proofs/attest" `
+  -Headers @{ "X-SecRandom-Client-Id" = $clientId } `
+  -ContentType "application/json" `
+  -Body $own
+```
 
 ## IIS 发布
 
@@ -165,7 +261,14 @@ dotnet publish src/VeriRandom.Witness/VeriRandom.Witness.csproj `
 - 时间用 `CreatedAtUtc.UtcDateTime.Ticks`
 - `chain`、`beacon`、`witness.receipt`、`witness.timestampToken` 不参与该 hash
 
-改动这里必须同时改客户端并跑跨端测试。
+Own 链节点的 hash 由 `WitnessOwnChain.ComputeSelfHash` 计算，逐字段复制客户端 `OwnProofChainStore.ComputeSelfHash`：
+
+- 域分隔符 `SecRandomProof/v3/own-chain`
+- 字段顺序：`index`、`prevHash`、`upChainIndex`、`upChainHash`、`pulseIndex`、`sequence`
+- 字符串按 UTF-8 长度前缀写入；`null` 按空字符串处理（不是 `-1`）
+- `int64` 全部小端
+
+改动这里同样必须同时改客户端并跑跨端测试。
 
 ## 安全边界
 

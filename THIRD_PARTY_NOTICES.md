@@ -12,6 +12,7 @@ The linked files are listed explicitly in
 
 - `SecRandom.Shared/Models/Verification/DrawProof.cs`
 - `SecRandom.Shared/Models/Verification/GateEvidence.cs`
+- `SecRandom.Shared/Models/Verification/OwnProof.cs`
 - `SecRandom.Shared/Models/Verification/VerificationDrawKind.cs`
 - `SecRandom.Shared/Models/Verification/VerificationProofMode.cs`
 - `SecRandom.Core/Models/Verification/AnonymizedAuditPayload.cs`

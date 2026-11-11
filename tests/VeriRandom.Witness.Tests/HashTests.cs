@@ -44,4 +44,18 @@ public sealed class HashTests
                 string.Empty,
                 "YRWvONU1WzAbfVZXAFkNZRwrmNZhraSCQOTzceRrDOg"));
     }
+
+    [Fact]
+    public void WitnessOwnChain_MatchesIndependentVector()
+    {
+        Assert.Equal(
+            "cF9aiq1xQWFo2u4lFz0DNAlIkTvF_BZyN-BVrlJ3f8o",
+            WitnessOwnChain.ComputeSelfHash(
+                1,
+                string.Empty,
+                1,
+                "up-hash",
+                123,
+                0));
+    }
 }

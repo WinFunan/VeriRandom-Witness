@@ -26,6 +26,7 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddSingleton<ISigningKeyProvider, PfxSigningKeyProvider>();
 builder.Services.AddSingleton<WitnessStore>();
 builder.Services.AddSingleton<AttestationService>();
+builder.Services.AddSingleton<OwnProofAttestationService>();
 
 var app = builder.Build();
 
@@ -53,6 +54,9 @@ app.UseExceptionHandler(errorApp =>
 app.MapGet("/", () => Results.Text(
     "VeriRandom Witness\n" +
     "POST /v1/proofs/attest\n" +
+    "POST /v1/own-proofs/attest\n" +
+    "GET  /v1/chains/head\n" +
+    "GET  /v1/chains/{clientId}\n" +
     "GET  /v1/keys\n" +
     "GET  /healthz\n",
     "text/plain; charset=utf-8"));
@@ -60,6 +64,9 @@ app.MapGet("/", () => Results.Text(
 app.MapGet("/healthz", HealthEndpoint.Handle);
 app.MapGet("/v1/keys", KeysEndpoint.Handle);
 app.MapPost("/v1/proofs/attest", AttestEndpoint.HandleAsync);
+app.MapPost("/v1/own-proofs/attest", OwnProofAttestEndpoint.HandleAsync);
+app.MapGet("/v1/chains/head", ChainEndpoint.HandleByHeaderAsync);
+app.MapGet("/v1/chains/{clientId:guid}", ChainEndpoint.HandleByClientIdAsync);
 
 app.Run();
 
