@@ -58,13 +58,13 @@ dotnet test VeriRandom.Witness.sln -c Release
 3. 只 sparse-checkout 三个 Verification 目录
 4. build / test / publish
 
-如果主仓库是私有的，在 workflow 的 checkout 步骤加 `token: ${{ secrets.VERIRANDOM_READ_TOKEN }}`。`NuGet.config` 已清空本机 Visual Studio 的 fallback 目录，CI 和本地都只使用 nuget.org。
+如果主仓库是私有的，在 workflow 的 checkout 步骤加 `token: ${{ secrets.VERIRANDOM_READ_TOKEN }}`。`NuGet.config` 只使用 nuget.org，不依赖 Visual Studio 的 fallback 目录。
 
-> **Visual Studio 版本要求**：项目目标是 `net10.0`，只能用 **Visual Studio 2026（18.0+）** 打开和构建。Visual Studio 2022 17.14 最高只支持 `net9.0`，会报“找不到指定的 SDK / Microsoft.NET.Sdk.Web”。如果暂时不想升级 VS，可以用 `dotnet` CLI 或 VS Code；不要把项目降级到 net9.0，它已经结束支持。
+> **Visual Studio 版本要求**：项目目标是 `net10.0`，需要 **Visual Studio 2026（18.0+）** 或 `dotnet` CLI；Visual Studio 2022 不支持 `net10.0`。
 
 ## 推送到 GitHub
 
-仓库已经在本地初始化并完成首个提交，但还没有 remote：
+把仓库推送到 GitHub：
 
 ```powershell
 git remote add origin https://github.com/<你的账号>/VeriRandom-Witness.git
@@ -78,7 +78,7 @@ git push -u origin main
 服务端不引用整个 `SecRandom.Core`（会带入 Avalonia 等 UI 依赖），只链接验证相关源文件。
 
 - 固定提交记录在 `kernel.lock.json`
-- 本地开发：`.\scripts\fetch-kernel.ps1`，或直接用同级的 `..\SecRandom`
+- 本地开发：运行 `.\scripts\fetch-kernel.ps1`，按 `kernel.lock.json` 拉取固定提交
 - CI：签出 `WinFunan/VeriRandom` 到 `.deps/verirandom`，只拉三个 Verification 目录
 - 升级：修改 `kernel.lock.json` 和 CI 的 `VERIRANDOM_KERNEL_SHA`，跑完整测试
 
