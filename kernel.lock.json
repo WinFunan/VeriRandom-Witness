@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/WinFunan/VeriRandom.git",
+  "commit": "47ee315eaaff1bd5be62f8229ee30cada7a2b446",
+  "checkedOutAt": "2026-11-08",
+  "note": "Pinned verification kernel source. Update this together with the files linked in src/VeriRandom.Witness.Kernel/VeriRandom.Witness.Kernel.csproj."
+}

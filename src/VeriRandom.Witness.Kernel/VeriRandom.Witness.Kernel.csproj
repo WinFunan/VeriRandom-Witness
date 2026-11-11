@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>VeriRandom.Witness.Kernel</AssemblyName>
+    <RootNamespace>VeriRandom.Witness.Kernel</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!--
+    Keep this list explicit. Do not glob the verification folders: they also contain
+    files that depend on app-layer types we deliberately do not link.
+  -->
+  <ItemGroup>
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\DrawProof.cs" Link="Shared\DrawProof.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\GateEvidence.cs" Link="Shared\GateEvidence.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\VerificationDrawKind.cs" Link="Shared\VerificationDrawKind.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\VerificationProofMode.cs" Link="Shared\VerificationProofMode.cs" />
+
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\AnonymizedAuditPayload.cs" Link="Core\AnonymizedAuditPayload.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\GateEvidenceSnapshot.cs" Link="Core\GateEvidenceSnapshot.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\VerificationAlgorithmProfile.cs" Link="Core\VerificationAlgorithmProfile.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\VerificationCandidate.cs" Link="Core\VerificationCandidate.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\VerificationDrawInput.cs" Link="Core\VerificationDrawInput.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\VerificationKernelResult.cs" Link="Core\VerificationKernelResult.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Models\Verification\VerificationSamplingMode.cs" Link="Core\VerificationSamplingMode.cs" />
+
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\GateReplay.cs" Link="Services\GateReplay.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\IVerificationKernel.cs" Link="Services\IVerificationKernel.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ManagedVerificationKernel.cs" Link="Services\ManagedVerificationKernel.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ProofConsistency.cs" Link="Services\ProofConsistency.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ProofReplayService.cs" Link="Services\ProofReplayService.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationChaCha20Random.cs" Link="Services\VerificationChaCha20Random.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationWireCodec.cs" Link="Services\VerificationWireCodec.cs" />
+  </ItemGroup>
+</Project>

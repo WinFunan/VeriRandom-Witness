@@ -1,0 +1,14 @@
+bin/
+obj/
+.vs/
+.idea/
+publish/
+artifacts/
+.deps/
+data/
+*.user
+*.suo
+*.pfx
+*.p12
+appsettings.Production.json
+

@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- CI checks the kernel out under .deps; a developer machine can point at the sibling clone. -->
+    <VeriRandomRoot Condition="'$(VeriRandomRoot)' == '' and Exists('$(MSBuildThisFileDirectory).deps\verirandom\SecRandom.Core')">$(MSBuildThisFileDirectory).deps\verirandom</VeriRandomRoot>
+    <VeriRandomRoot Condition="'$(VeriRandomRoot)' == ''">$(MSBuildThisFileDirectory)..\SecRandom</VeriRandomRoot>
+  </PropertyGroup>
+</Project>

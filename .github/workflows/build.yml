@@ -1,0 +1,48 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout pinned VeriRandom kernel
+        uses: actions/checkout@v4
+        with:
+          repository: WinFunan/VeriRandom
+          # Set the repository variable to move the kernel pin without editing this file.
+          ref: ${{ vars.VERIRANDOM_KERNEL_SHA || '47ee315eaaff1bd5be62f8229ee30cada7a2b446' }}
+          path: .deps/verirandom
+          fetch-depth: 1
+          persist-credentials: false
+          # If the kernel repository is private, add:
+          # token: ${{ secrets.VERIRANDOM_READ_TOKEN }}
+          sparse-checkout: |
+            SecRandom.Core/Models/Verification
+            SecRandom.Core/Services/Verification
+            SecRandom.Shared/Models/Verification
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore VeriRandom.Witness.sln
+
+      - name: Build
+        run: dotnet build VeriRandom.Witness.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test VeriRandom.Witness.sln -c Release --no-build
+
+      - name: Publish
+        run: dotnet publish src/VeriRandom.Witness/VeriRandom.Witness.csproj -c Release --no-restore -o artifacts/publish
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verirandom-witness
+          path: artifacts/publish
