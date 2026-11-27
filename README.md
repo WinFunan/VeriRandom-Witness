@@ -84,7 +84,24 @@ git push -u origin main
 - CI：签出 `WinFunan/VeriRandom` 到 `.deps/verirandom`，只拉三个 Verification 目录
 - 升级：修改 `kernel.lock.json` 和 CI 的 `VERIRANDOM_KERNEL_SHA`，跑完整测试
 
-文件清单在 `src/VeriRandom.Witness.Kernel/VeriRandom.Witness.Kernel.csproj`，保持显式列表，不要改成 glob。
+文件清单在 `src/VeriRandom.Witness.Kernel/VeriRandom.Witness.Kernel.csproj`，保持显式列表，不要改成 glob。当前固定提交：`ad7b90c3568ef3ff5c5277dd3cdbba46294f75de`。
+
+## 版本兼容
+
+服务端当前接受：
+
+- proof 格式：`v1` / `v2` / `v3`
+- `algorithmEngineVersion`：`3.3.0` / `3.4.0` / `3.5.0` / `3.6.0` / `3.7.0`
+- 新抽样模式：`SequentialOrder`（3.6.0）、`GroupUniform`（3.7.0）
+- `NumberUniformPermutation` 数字抽取（3.5.0）
+
+兼容策略：
+
+- 旧的 v1 / 3.3.0 证明继续按旧 canonical hash 验签，不要求 context
+- v2 / v3 证明把 `context` 追加进 canonical hash；服务端逐字段复制客户端逻辑
+- 新证明如果带 `algorithmSpecId` / `algorithmSpecHash`，服务端按客户端注册表重新解析并校验
+- 新证明如果带 `candidatePoolCommitment`，服务端用 payload 里的候选池重算比对
+- 旧版本证明的 `inputHash` 仍由服务端重算；不依赖 `ProofConsistency` 的“仅当前版本可检查”判断
 
 ## API
 
@@ -259,6 +276,9 @@ dotnet publish src/VeriRandom.Witness/VeriRandom.Witness.csproj `
 - `null` 写成 `-1`
 - 字符串长度、`int32`、`int64` 都用小端
 - 时间用 `CreatedAtUtc.UtcDateTime.Ticks`
+- 只要 `algorithmSpecId` / `algorithmSpecHash` / `candidatePoolCommitment` 任一非空，就在 `algorithmEngineVersion` 后写入 marker `0x53504543` 和这三个字段
+- `v2` / `v3` 在 `witness.keyId` 后追加完整 `context`；`context` 为 null 时写 `-1`
+- `context` 内部字段顺序、pool/scope/orchestration/roster/environment 的零值规则必须与客户端一致
 - `chain`、`beacon`、`witness.receipt`、`witness.timestampToken` 不参与该 hash
 
 Own 链节点的 hash 由 `WitnessOwnChain.ComputeSelfHash` 计算，逐字段复制客户端 `OwnProofChainStore.ComputeSelfHash`：

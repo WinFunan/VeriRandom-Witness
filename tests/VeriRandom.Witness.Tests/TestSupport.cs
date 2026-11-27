@@ -26,7 +26,9 @@ internal static class TestProofs
         DateTimeOffset createdAt,
         long chainIndex = 0,
         string previousHash = "",
-        Guid[]? winnerOverride = null)
+        Guid[]? winnerOverride = null,
+        string? engineVersion = null,
+        string format = "secrandom-draw-proof/v1")
     {
         var auditPayload = Encoding.UTF8.GetBytes(
             """{"format":"secrandom-anonymous-audit/v2","operation":"roll-call","requestedCount":1,"candidateCount":3}""");
@@ -46,20 +48,51 @@ internal static class TestProofs
             AuditPayload = auditPayload
         };
 
+        return CreateFromInput(
+            input,
+            proofId,
+            createdAt,
+            chainIndex,
+            previousHash,
+            winnerOverride,
+            engineVersion,
+            format);
+    }
+
+    internal static DrawProof CreateFromInput(
+        VerificationDrawInput input,
+        Guid proofId,
+        DateTimeOffset createdAt,
+        long chainIndex = 0,
+        string previousHash = "",
+        Guid[]? winnerOverride = null,
+        string? engineVersion = null,
+        string format = "secrandom-draw-proof/v1",
+        DrawProofContext? context = null,
+        bool includeCandidatePoolCommitment = false,
+        string? algorithmSpecId = null,
+        string? algorithmSpecHash = null)
+    {
         var kernelResult = new ManagedVerificationKernel().Draw(input, Seed);
         var payload = VerificationWireCodec.EncodeProofPayload(input, Seed, kernelResult.Winners);
 
         var proof = new DrawProof
         {
-            Format = "secrandom-draw-proof/v1",
+            Format = format,
             ProofId = proofId,
             Mode = VerificationProofMode.OfflineReproducible,
             CreatedAtUtc = createdAt,
-            AlgorithmId = VerificationWireCodec.GetAlgorithmId(input.SamplingMode),
-            AlgorithmEngineVersion = VerificationWireCodec.AlgorithmEngineVersion,
+            AlgorithmId = VerificationWireCodec.GetAlgorithmId(input.AlgorithmProfile),
+            AlgorithmEngineVersion = engineVersion ?? VerificationWireCodec.AlgorithmEngineVersion,
+            AlgorithmSpecId = algorithmSpecId,
+            AlgorithmSpecHash = algorithmSpecHash,
+            CandidatePoolCommitment = includeCandidatePoolCommitment
+                ? VerificationWireCodec.ComputeCandidatePoolCommitment(input)
+                : null,
             InputHash = Base64Url.Encode(VerificationWireCodec.ComputeInputHash(input)),
             Payload = Base64Url.Encode(payload),
-            AuditPayload = Base64Url.Encode(auditPayload),
+            AuditPayload = Base64Url.Encode(input.AuditPayload),
+            Context = context,
             Result = new DrawProofResult
             {
                 WinnerRecordIds = winnerOverride

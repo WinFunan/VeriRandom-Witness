@@ -12,6 +12,7 @@
   -->
   <ItemGroup>
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\DrawProof.cs" Link="Shared\DrawProof.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\DrawProofContext.cs" Link="Shared\DrawProofContext.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\GateEvidence.cs" Link="Shared\GateEvidence.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\OwnProof.cs" Link="Shared\OwnProof.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Shared\Models\Verification\VerificationDrawKind.cs" Link="Shared\VerificationDrawKind.cs" />
@@ -30,6 +31,7 @@
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ManagedVerificationKernel.cs" Link="Services\ManagedVerificationKernel.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ProofConsistency.cs" Link="Services\ProofConsistency.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ProofReplayService.cs" Link="Services\ProofReplayService.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationAlgorithmSpecification.cs" Link="Services\VerificationAlgorithmSpecification.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationChaCha20Random.cs" Link="Services\VerificationChaCha20Random.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationWireCodec.cs" Link="Services\VerificationWireCodec.cs" />
   </ItemGroup>

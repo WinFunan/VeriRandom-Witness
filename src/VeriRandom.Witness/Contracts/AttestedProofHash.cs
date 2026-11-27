@@ -26,6 +26,15 @@ public static class AttestedProofHash
         AppendInt64(hash, proof.CreatedAtUtc.UtcDateTime.Ticks);
         AppendString(hash, proof.AlgorithmId);
         AppendString(hash, proof.AlgorithmEngineVersion);
+        if (!string.IsNullOrEmpty(proof.AlgorithmSpecId)
+            || !string.IsNullOrEmpty(proof.AlgorithmSpecHash)
+            || !string.IsNullOrEmpty(proof.CandidatePoolCommitment))
+        {
+            AppendInt32(hash, 0x53504543);
+            AppendString(hash, proof.AlgorithmSpecId);
+            AppendString(hash, proof.AlgorithmSpecHash);
+            AppendString(hash, proof.CandidatePoolCommitment);
+        }
         AppendString(hash, proof.LegacyKernelVersion);
         AppendString(hash, proof.InputHash);
         AppendString(hash, proof.Payload);
@@ -35,7 +44,49 @@ public static class AttestedProofHash
             AppendString(hash, winnerRecordId.ToString("N"));
         AppendString(hash, proof.Witness?.Challenge);
         AppendString(hash, proof.Witness?.KeyId);
+        if (proof.Format is DrawProof.FormatV2 or DrawProof.FormatV3)
+            AppendContext(hash, proof.Context);
         return Base64Url.Encode(hash.GetHashAndReset());
+    }
+
+    private static void AppendContext(IncrementalHash hash, DrawProofContext? context)
+    {
+        if (context is null)
+        {
+            AppendInt32(hash, -1);
+            return;
+        }
+
+        AppendInt32(hash, 0);
+        AppendString(hash, context.Channel);
+        AppendString(hash, context.SettingsType);
+        AppendString(hash, context.DrawMode);
+        AppendString(hash, context.SamplingMode);
+        AppendString(hash, context.AlgorithmProfile);
+        AppendInt32(hash, context.RequestedCount);
+        AppendInt32(hash, context.Pool?.CandidateCount ?? 0);
+        AppendInt32(hash, context.Pool?.DrawableCount ?? 0);
+        AppendInt32(hash, context.Pool?.ZeroWeightCount ?? 0);
+        AppendInt32(hash, context.Pool?.GuaranteedCount ?? 0);
+        AppendInt32(hash, context.Pool?.ExcludedCount ?? 0);
+        AppendString(hash, context.Scope?.History);
+        AppendInt32(hash, context.Scope?.FilterKinds?.Count ?? 0);
+        foreach (var filterKind in context.Scope?.FilterKinds ?? [])
+            AppendString(hash, filterKind);
+        AppendInt32(hash, context.Orchestration?.Round ?? -1);
+        AppendInt32(hash, context.Orchestration?.RoundCount ?? -1);
+        AppendString(hash, context.Roster?.Kind);
+        AppendInt32(hash, context.Roster?.EntryCount ?? 0);
+        AppendString(hash, context.Roster?.DigestFormat);
+        AppendString(hash, context.Roster?.Digest);
+        if (!string.IsNullOrEmpty(context.Roster?.DigestSalt))
+            AppendString(hash, context.Roster.DigestSalt);
+        if (!string.IsNullOrEmpty(context.CandidatePoolCommitment))
+            AppendString(hash, context.CandidatePoolCommitment);
+        AppendString(hash, context.Environment?.AppVersion);
+        AppendString(hash, context.Environment?.PlatformFamily);
+        AppendInt32(hash, context.Environment?.TimeZoneOffsetMinutes ?? 0);
+        AppendString(hash, context.SessionId.ToString("N"));
     }
 
     public static string ComputeSha256Base64Url(ReadOnlySpan<byte> bytes) =>

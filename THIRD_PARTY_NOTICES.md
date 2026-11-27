@@ -4,13 +4,14 @@ This project links a small set of verification source files from the VeriRandom
 fork of SecRandom:
 
 - Repository: https://github.com/WinFunan/VeriRandom
-- Pinned commit: `47ee315eaaff1bd5be62f8229ee30cada7a2b446`
+- Pinned commit: `ad7b90c3568ef3ff5c5277dd3cdbba46294f75de`
 - License: GPL-3.0-only (see `LICENSE`)
 
 The linked files are listed explicitly in
 `src/VeriRandom.Witness.Kernel/VeriRandom.Witness.Kernel.csproj`:
 
 - `SecRandom.Shared/Models/Verification/DrawProof.cs`
+- `SecRandom.Shared/Models/Verification/DrawProofContext.cs`
 - `SecRandom.Shared/Models/Verification/GateEvidence.cs`
 - `SecRandom.Shared/Models/Verification/OwnProof.cs`
 - `SecRandom.Shared/Models/Verification/VerificationDrawKind.cs`
@@ -27,6 +28,7 @@ The linked files are listed explicitly in
 - `SecRandom.Core/Services/Verification/ManagedVerificationKernel.cs`
 - `SecRandom.Core/Services/Verification/ProofConsistency.cs`
 - `SecRandom.Core/Services/Verification/ProofReplayService.cs`
+- `SecRandom.Core/Services/Verification/VerificationAlgorithmSpecification.cs`
 - `SecRandom.Core/Services/Verification/VerificationChaCha20Random.cs`
 - `SecRandom.Core/Services/Verification/VerificationWireCodec.cs`
 
