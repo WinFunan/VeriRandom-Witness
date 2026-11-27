@@ -4,7 +4,7 @@ This project links a small set of verification source files from the VeriRandom
 fork of SecRandom:
 
 - Repository: https://github.com/WinFunan/VeriRandom
-- Pinned commit: `ad7b90c3568ef3ff5c5277dd3cdbba46294f75de`
+- Pinned commit: `ede117e57f55fed33d07805d1713ecee35c050bc`
 - License: GPL-3.0-only (see `LICENSE`)
 
 The linked files are listed explicitly in

@@ -84,7 +84,7 @@ git push -u origin main
 - CI：签出 `WinFunan/VeriRandom` 到 `.deps/verirandom`，只拉三个 Verification 目录
 - 升级：修改 `kernel.lock.json` 和 CI 的 `VERIRANDOM_KERNEL_SHA`，跑完整测试
 
-文件清单在 `src/VeriRandom.Witness.Kernel/VeriRandom.Witness.Kernel.csproj`，保持显式列表，不要改成 glob。当前固定提交：`ad7b90c3568ef3ff5c5277dd3cdbba46294f75de`。
+文件清单在 `src/VeriRandom.Witness.Kernel/VeriRandom.Witness.Kernel.csproj`，保持显式列表，不要改成 glob。当前固定提交：`ede117e57f55fed33d07805d1713ecee35c050bc`。
 
 ## 版本兼容
 

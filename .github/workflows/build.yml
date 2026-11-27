@@ -15,7 +15,7 @@ jobs:
         with:
           repository: WinFunan/VeriRandom
           # Set the repository variable to move the kernel pin without editing this file.
-          ref: ${{ vars.VERIRANDOM_KERNEL_SHA || 'ad7b90c3568ef3ff5c5277dd3cdbba46294f75de' }}
+          ref: ${{ vars.VERIRANDOM_KERNEL_SHA || 'ede117e57f55fed33d07805d1713ecee35c050bc' }}
           path: .deps/verirandom
           fetch-depth: 1
           persist-credentials: false
