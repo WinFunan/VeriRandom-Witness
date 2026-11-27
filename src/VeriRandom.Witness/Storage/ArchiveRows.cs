@@ -1,5 +1,9 @@
 namespace VeriRandom.Witness.Storage;
 
+public sealed record ArchiveProgress(long LastUpRowId, long LastOwnRowId, long ArchivedBytes);
+
+public sealed record ArchiveBatchState(string BatchId, string Status, long UploadedBytes);
+
 public sealed record ArchiveRows(
     IReadOnlyList<ArchivedUpProof> Up,
     IReadOnlyList<ArchivedOwnProof> Own,

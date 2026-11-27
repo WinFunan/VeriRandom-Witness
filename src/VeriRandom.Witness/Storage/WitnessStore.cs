@@ -60,11 +60,12 @@ public sealed class WitnessStore
         using var command = connection.CreateCommand();
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS clients (
-                client_id   TEXT PRIMARY KEY,
-                head_index  INTEGER NOT NULL DEFAULT 0,
-                head_hash   TEXT NOT NULL DEFAULT '',
-                breaks      INTEGER NOT NULL DEFAULT 0,
-                updated_at  TEXT NOT NULL
+                client_id            TEXT PRIMARY KEY,
+                head_index           INTEGER NOT NULL DEFAULT 0,
+                head_hash            TEXT NOT NULL DEFAULT '',
+                breaks               INTEGER NOT NULL DEFAULT 0,
+                retained_from_index  INTEGER NOT NULL DEFAULT 0,
+                updated_at           TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS proofs (
@@ -87,11 +88,12 @@ public sealed class WitnessStore
                 ON proofs(client_id);
 
             CREATE TABLE IF NOT EXISTS own_clients (
-                client_id   TEXT PRIMARY KEY,
-                head_index  INTEGER NOT NULL DEFAULT 0,
-                head_hash   TEXT NOT NULL DEFAULT '',
-                breaks      INTEGER NOT NULL DEFAULT 0,
-                updated_at  TEXT NOT NULL
+                client_id            TEXT PRIMARY KEY,
+                head_index           INTEGER NOT NULL DEFAULT 0,
+                head_hash            TEXT NOT NULL DEFAULT '',
+                breaks               INTEGER NOT NULL DEFAULT 0,
+                retained_from_index  INTEGER NOT NULL DEFAULT 0,
+                updated_at           TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS own_proofs (
@@ -117,8 +119,42 @@ public sealed class WitnessStore
                 ON own_proofs(client_id, own_index);
             CREATE INDEX IF NOT EXISTS ix_own_proofs_client
                 ON own_proofs(client_id);
+
+            CREATE TABLE IF NOT EXISTS archive_state (
+                id              INTEGER PRIMARY KEY CHECK (id = 1),
+                last_up_rowid   INTEGER NOT NULL DEFAULT 0,
+                last_own_rowid  INTEGER NOT NULL DEFAULT 0,
+                archived_bytes  INTEGER NOT NULL DEFAULT 0,
+                updated_at      TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS archive_batches (
+                batch_id         TEXT PRIMARY KEY,
+                status           TEXT NOT NULL,
+                up_from_rowid    INTEGER NOT NULL,
+                up_to_rowid      INTEGER NOT NULL,
+                own_from_rowid   INTEGER NOT NULL,
+                own_to_rowid     INTEGER NOT NULL,
+                manifest_key     TEXT NOT NULL,
+                uploaded_bytes   INTEGER NOT NULL DEFAULT 0,
+                created_at       TEXT NOT NULL,
+                completed_at     TEXT NULL
+            );
             """;
         command.ExecuteNonQuery();
+
+        EnsureColumn(connection, "clients", "retained_from_index", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(connection, "own_clients", "retained_from_index", "INTEGER NOT NULL DEFAULT 0");
+
+        using (var state = connection.CreateCommand())
+        {
+            state.CommandText = """
+                INSERT OR IGNORE INTO archive_state (id, last_up_rowid, last_own_rowid, archived_bytes, updated_at)
+                VALUES (1, 0, 0, 0, $updatedAt);
+                """;
+            state.Parameters.AddWithValue("$updatedAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            state.ExecuteNonQuery();
+        }
 
         _logger.LogInformation("Witness store initialized at {DatabasePath}.", _databasePath);
     }
@@ -614,6 +650,333 @@ public sealed class WitnessStore
         return upBytes + ownBytes;
     }
 
+    public async Task<ArchiveProgress> GetArchiveProgressAsync(CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        return await ReadArchiveProgressAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ArchiveBatchState> BeginArchiveBatchAsync(
+        string batchId,
+        long upFromRowId,
+        long upToRowId,
+        long ownFromRowId,
+        long ownToRowId,
+        string manifestKey,
+        CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+
+        var existing = await FindArchiveBatchAsync(connection, transaction, batchId, cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is not null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return existing;
+        }
+
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO archive_batches (
+                    batch_id, status, up_from_rowid, up_to_rowid, own_from_rowid, own_to_rowid,
+                    manifest_key, uploaded_bytes, created_at, completed_at)
+                VALUES ($batchId, 'uploading', $upFrom, $upTo, $ownFrom, $ownTo,
+                        $manifestKey, 0, $createdAt, NULL);
+                """;
+            command.Parameters.AddWithValue("$batchId", batchId);
+            command.Parameters.AddWithValue("$upFrom", upFromRowId);
+            command.Parameters.AddWithValue("$upTo", upToRowId);
+            command.Parameters.AddWithValue("$ownFrom", ownFromRowId);
+            command.Parameters.AddWithValue("$ownTo", ownToRowId);
+            command.Parameters.AddWithValue("$manifestKey", manifestKey);
+            command.Parameters.AddWithValue("$createdAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new ArchiveBatchState(batchId, "uploading", 0);
+    }
+
+    /// <summary>
+    ///     Atomically deletes the archived rows, advances retained floors, and records the
+    ///     completed batch. Any interruption before COMMIT leaves the rows and progress intact;
+    ///     a retry can re-upload the deterministic batch and commit again.
+    /// </summary>
+    public async Task<ArchiveProgress> CommitArchiveBatchAsync(
+        string batchId,
+        long upToRowId,
+        long ownToRowId,
+        long uploadedBytes,
+        CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+
+        var batch = await FindArchiveBatchAsync(connection, transaction, batchId, cancellationToken)
+            .ConfigureAwait(false);
+        if (batch is null)
+            throw new InvalidOperationException($"Archive batch '{batchId}' does not exist.");
+        if (string.Equals(batch.Status, "committed", StringComparison.Ordinal))
+        {
+            var current = await ReadArchiveProgressAsync(connection, cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return current;
+        }
+
+        var affectedUpClients = await ReadAffectedClientsAsync(
+                connection, transaction, "proofs", upToRowId, cancellationToken)
+            .ConfigureAwait(false);
+        var affectedOwnClients = await ReadAffectedClientsAsync(
+                connection, transaction, "own_proofs", ownToRowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        await DeleteRowsAsync(connection, transaction, "proofs", upToRowId, cancellationToken)
+            .ConfigureAwait(false);
+        await DeleteRowsAsync(connection, transaction, "own_proofs", ownToRowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var clientId in affectedUpClients)
+        {
+            await UpdateRetainedFloorAsync(
+                    connection,
+                    transaction,
+                    "proofs",
+                    "clients",
+                    "chain_index",
+                    clientId,
+                    upToRowId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        foreach (var clientId in affectedOwnClients)
+        {
+            await UpdateRetainedFloorAsync(
+                    connection,
+                    transaction,
+                    "own_proofs",
+                    "own_clients",
+                    "own_index",
+                    clientId,
+                    ownToRowId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE archive_state
+                SET last_up_rowid = MAX(last_up_rowid, $upTo),
+                    last_own_rowid = MAX(last_own_rowid, $ownTo),
+                    archived_bytes = archived_bytes + $bytes,
+                    updated_at = $updatedAt
+                WHERE id = 1;
+                """;
+            command.Parameters.AddWithValue("$upTo", upToRowId);
+            command.Parameters.AddWithValue("$ownTo", ownToRowId);
+            command.Parameters.AddWithValue("$bytes", Math.Max(0, uploadedBytes));
+            command.Parameters.AddWithValue("$updatedAt", now);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE archive_batches
+                SET status = 'committed',
+                    uploaded_bytes = $bytes,
+                    completed_at = $completedAt
+                WHERE batch_id = $batchId;
+                """;
+            command.Parameters.AddWithValue("$bytes", Math.Max(0, uploadedBytes));
+            command.Parameters.AddWithValue("$completedAt", now);
+            command.Parameters.AddWithValue("$batchId", batchId);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var progress = await ReadArchiveProgressAsync(connection, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return progress;
+    }
+
+    private static async Task<ArchiveProgress> ReadArchiveProgressAsync(
+        SqliteConnection connection,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT last_up_rowid, last_own_rowid, archived_bytes
+            FROM archive_state
+            WHERE id = 1
+            LIMIT 1;
+            """;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return new ArchiveProgress(0, 0, 0);
+
+        return new ArchiveProgress(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+    }
+
+    private static async Task<ArchiveBatchState?> FindArchiveBatchAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string batchId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT status, uploaded_bytes
+            FROM archive_batches
+            WHERE batch_id = $batchId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$batchId", batchId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new ArchiveBatchState(batchId, reader.GetString(0), reader.GetInt64(1));
+    }
+
+    private static async Task<List<string>> ReadAffectedClientsAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string table,
+        long rowIdCutoff,
+        CancellationToken cancellationToken)
+    {
+        var safeTable = table switch
+        {
+            "proofs" => "proofs",
+            "own_proofs" => "own_proofs",
+            _ => throw new ArgumentOutOfRangeException(nameof(table))
+        };
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = $"SELECT DISTINCT client_id FROM {safeTable} WHERE rowid <= $rowIdCutoff;";
+        command.Parameters.AddWithValue("$rowIdCutoff", rowIdCutoff);
+
+        var clients = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            clients.Add(reader.GetString(0));
+
+        return clients;
+    }
+
+    private static async Task DeleteRowsAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string table,
+        long rowIdCutoff,
+        CancellationToken cancellationToken)
+    {
+        var safeTable = table switch
+        {
+            "proofs" => "proofs",
+            "own_proofs" => "own_proofs",
+            _ => throw new ArgumentOutOfRangeException(nameof(table))
+        };
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        // Keep the current maximum rowid in the table. SQLite may reuse rowids after
+        // the table becomes empty; retaining the top row keeps archive_state.last_*_rowid
+        // monotonic and prevents a later row from silently landing below the archive floor.
+        command.CommandText = $"""
+            DELETE FROM {safeTable}
+            WHERE rowid <= $rowIdCutoff
+              AND rowid < (SELECT COALESCE(MAX(rowid), 0) FROM {safeTable});
+            """;
+        command.Parameters.AddWithValue("$rowIdCutoff", rowIdCutoff);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task UpdateRetainedFloorAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string proofTable,
+        string clientTable,
+        string indexColumn,
+        string clientId,
+        long rowIdCutoff,
+        CancellationToken cancellationToken)
+    {
+        var safeProofTable = proofTable switch
+        {
+            "proofs" => "proofs",
+            "own_proofs" => "own_proofs",
+            _ => throw new ArgumentOutOfRangeException(nameof(proofTable))
+        };
+        var safeClientTable = clientTable switch
+        {
+            "clients" => "clients",
+            "own_clients" => "own_clients",
+            _ => throw new ArgumentOutOfRangeException(nameof(clientTable))
+        };
+        var safeIndexColumn = indexColumn switch
+        {
+            "chain_index" => "chain_index",
+            "own_index" => "own_index",
+            _ => throw new ArgumentOutOfRangeException(nameof(indexColumn))
+        };
+
+        long? archivedMaximumIndex;
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = $"""
+                SELECT MAX({safeIndexColumn})
+                FROM {safeProofTable}
+                WHERE client_id = $clientId
+                  AND rowid <= $rowIdCutoff
+                  AND {safeIndexColumn} IS NOT NULL;
+                """;
+            command.Parameters.AddWithValue("$clientId", clientId);
+            command.Parameters.AddWithValue("$rowIdCutoff", rowIdCutoff);
+            var scalar = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            archivedMaximumIndex = scalar is null or DBNull ? null : Convert.ToInt64(scalar);
+        }
+
+        if (archivedMaximumIndex is null)
+            return;
+
+        long headIndex;
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = $"SELECT head_index FROM {safeClientTable} WHERE client_id = $clientId LIMIT 1;";
+            command.Parameters.AddWithValue("$clientId", clientId);
+            var scalar = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (scalar is null or DBNull)
+                return;
+            headIndex = Convert.ToInt64(scalar);
+        }
+
+        var floor = Math.Max(0, Math.Min(headIndex, archivedMaximumIndex.Value));
+
+        await using var update = connection.CreateCommand();
+        update.Transaction = transaction;
+        update.CommandText = $"""
+            UPDATE {safeClientTable}
+            SET retained_from_index = MAX(retained_from_index, $floor)
+            WHERE client_id = $clientId;
+            """;
+        update.Parameters.AddWithValue("$floor", floor);
+        update.Parameters.AddWithValue("$clientId", clientId);
+        await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<ArchiveRows> ReadArchiveRowsAsync(
         long afterUpRowId,
         long afterOwnRowId,
@@ -1030,7 +1393,7 @@ public sealed class WitnessStore
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            SELECT head_index, head_hash, breaks, updated_at
+            SELECT head_index, head_hash, breaks, retained_from_index, updated_at
             FROM clients
             WHERE client_id = $clientId
             LIMIT 1;
@@ -1045,8 +1408,8 @@ public sealed class WitnessStore
             reader.GetInt64(0),
             reader.GetString(1),
             reader.GetInt32(2),
-            0,
-            TryParseTimestamp(reader.GetString(3)));
+            reader.GetInt64(3),
+            TryParseTimestamp(reader.GetString(4)));
     }
 
     private static async Task<ChainHeadState?> ReadOwnHeadAsync(
@@ -1058,7 +1421,7 @@ public sealed class WitnessStore
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            SELECT head_index, head_hash, breaks, updated_at
+            SELECT head_index, head_hash, breaks, retained_from_index, updated_at
             FROM own_clients
             WHERE client_id = $clientId
             LIMIT 1;
@@ -1073,8 +1436,8 @@ public sealed class WitnessStore
             reader.GetInt64(0),
             reader.GetString(1),
             reader.GetInt32(2),
-            0,
-            TryParseTimestamp(reader.GetString(3)));
+            reader.GetInt64(3),
+            TryParseTimestamp(reader.GetString(4)));
     }
 
     private static DateTimeOffset TryParseTimestamp(string value) =>
@@ -1085,6 +1448,28 @@ public sealed class WitnessStore
             out var parsed)
             ? parsed
             : default;
+
+    private static void EnsureColumn(
+        SqliteConnection connection,
+        string table,
+        string column,
+        string definition)
+    {
+        using (var info = connection.CreateCommand())
+        {
+            info.CommandText = $"PRAGMA table_info(\"{table}\");";
+            using var reader = info.ExecuteReader();
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+        }
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {definition};";
+        alter.ExecuteNonQuery();
+    }
 
     private static string ResolveDatabasePath(string configuredPath, string contentRootPath) =>
         Path.GetFullPath(Path.IsPathRooted(configuredPath)

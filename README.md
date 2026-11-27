@@ -107,6 +107,15 @@ git push -u origin main
 
 配置 `Archive:Enabled=true` 后，服务会定期把新增的 Up/Own 行导出为 gzip JSONL 分片，上传到 Cloudflare R2。达到 `TriggerBytes`（默认 500 MiB 未归档数据）才执行归档；每个分片默认 64 MiB，最后上传 `manifest.json` 和 detached `manifest.sig`。
 
+归档完成后会回读 `manifest.json` 校验 SHA-256，然后在**同一个 SQLite 事务**里：
+
+- 删除已归档的 `proofs` / `own_proofs` 行
+- 推进每个客户端的 `retained_from_index`
+- 更新 `archive_state.last_up_rowid` / `last_own_rowid` / `archived_bytes`
+- 把 `archive_batches` 标记为 `committed`
+
+任何中断都只会留下 `uploading` 批次和原数据；重试会复用同一个确定性 batch key，重新上传、校验、再提交，不会出现“上传成功但本地已删、状态没写”的情况。
+
 必要配置：
 
 ```text
@@ -126,10 +135,16 @@ R2_SECRET_ACCESS_KEY=<secret-key>
 - `FreeClassALimit` / `FreeClassBLimit`：R2 免费操作数
 - `SlowAtOperationRatio` 默认 0.8：达到 80% 操作额度开始减速
 - `SlowDelaySeconds`：每次慢速请求的延迟，默认 30 秒
+- `TriggerBytes`：未归档数据达到多少字节才归档，默认 500 MiB
+- `RowsPerBatch` / `MaxBatchesPerRun`：单批行数和单轮最多批次，默认 5000 / 100
 
 慢速/停止只影响 `POST /v1/proofs/attest` 和 `POST /v1/own-proofs/attest`；链头查询、`/v1/storage` 和 `/healthz` 仍然可用，便于人工处理。
 
-R2 桶已有历史对象时，设置 `Archive:InitialArchivedBytes` 作为初始占用；本地 `storage-usage.json` 记录已上传字节和 Class A/B 计数。归档失败不会推进 `LastUpRowId`/`LastOwnRowId`，会按下一个间隔重试；当前实现只归档，不自动删除本地行。
+R2 桶已有历史对象时，设置 `Archive:InitialArchivedBytes` 作为初始占用；本地 `storage-usage.json` 记录已上传字节和 Class A/B 计数，归档提交后会和 `archive_state` 对账。校验 manifest 的 `GetObject` 会计入 Class B 操作。
+
+归档失败不会推进 `LastUpRowId`/`LastOwnRowId`，也不会删除本地行；会按下一个间隔重试。删除时会保留每张表当前最大 `rowid` 的一行，避免 SQLite 在空表后复用 rowid、导致后续新行落到归档水位以下。
+
+已删除的旧 `proofId` 不再参与幂等判断，旧证明被重新提交时可能被重新签名；链头查询会通过 `retainedFromIndex` 标明已归档范围。
 
 ## API
 

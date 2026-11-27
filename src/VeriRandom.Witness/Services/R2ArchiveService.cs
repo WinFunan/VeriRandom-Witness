@@ -59,16 +59,22 @@ public sealed class R2ArchiveService(
                 UseHttp = false
             });
 
+        var startupProgress = await store.GetArchiveProgressAsync(stoppingToken).ConfigureAwait(false);
+        usage.SyncArchiveState(
+            startupProgress.ArchivedBytes,
+            startupProgress.LastUpRowId,
+            startupProgress.LastOwnRowId);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 if (pressureGate.Evaluate() == StoragePressureLevel.Normal)
                 {
-                    var snapshot = usage.GetSnapshot();
+                    var progress = await store.GetArchiveProgressAsync(stoppingToken).ConfigureAwait(false);
                     var unarchivedBytes = await store.GetUnarchivedBytesAsync(
-                            snapshot.LastUpRowId,
-                            snapshot.LastOwnRowId,
+                            progress.LastUpRowId,
+                            progress.LastOwnRowId,
                             stoppingToken)
                         .ConfigureAwait(false);
 
@@ -123,10 +129,10 @@ public sealed class R2ArchiveService(
         ArchiveOptions settings,
         CancellationToken cancellationToken)
     {
-        var snapshot = usage.GetSnapshot();
+        var progress = await store.GetArchiveProgressAsync(cancellationToken).ConfigureAwait(false);
         var rows = await store.ReadArchiveRowsAsync(
-                snapshot.LastUpRowId,
-                snapshot.LastOwnRowId,
+                progress.LastUpRowId,
+                progress.LastOwnRowId,
                 Math.Clamp(settings.RowsPerBatch, 1, 10_000),
                 cancellationToken)
             .ConfigureAwait(false);
@@ -135,8 +141,29 @@ public sealed class R2ArchiveService(
             return false;
 
         var now = DateTimeOffset.UtcNow;
-        var batchId = CreateBatchId(now, rows);
-        var prefix = $"batches/{now:yyyy}/{now:MM}/{now:dd}/{batchId}";
+        var batchId = CreateBatchId(progress);
+        var prefix = $"batches/{batchId}";
+        var manifestKey = $"{prefix}/manifest.json";
+
+        var batch = await store.BeginArchiveBatchAsync(
+                batchId,
+                progress.LastUpRowId,
+                rows.LastUpRowId,
+                progress.LastOwnRowId,
+                rows.LastOwnRowId,
+                manifestKey,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (string.Equals(batch.Status, "committed", StringComparison.Ordinal))
+        {
+            var committedProgress = await store.GetArchiveProgressAsync(cancellationToken).ConfigureAwait(false);
+            usage.SyncArchiveState(
+                committedProgress.ArchivedBytes,
+                committedProgress.LastUpRowId,
+                committedProgress.LastOwnRowId);
+            return false;
+        }
 
         var files = new List<ArchiveFile>();
         long uploadedBytes = 0;
@@ -193,13 +220,13 @@ public sealed class R2ArchiveService(
             KeyId = keyProvider.KeyId,
             Up = new ArchiveRange
             {
-                FromRowId = rows.Up.Count == 0 ? snapshot.LastUpRowId : rows.Up[0].RowId,
+                FromRowId = rows.Up.Count == 0 ? progress.LastUpRowId : rows.Up[0].RowId,
                 ToRowId = rows.LastUpRowId,
                 Count = rows.Up.Count
             },
             Own = new ArchiveRange
             {
-                FromRowId = rows.Own.Count == 0 ? snapshot.LastOwnRowId : rows.Own[0].RowId,
+                FromRowId = rows.Own.Count == 0 ? progress.LastOwnRowId : rows.Own[0].RowId,
                 ToRowId = rows.LastOwnRowId,
                 Count = rows.Own.Count
             },
@@ -213,7 +240,7 @@ public sealed class R2ArchiveService(
         await UploadAsync(
                 client,
                 settings,
-                $"{prefix}/manifest.json",
+                manifestKey,
                 manifestBytes,
                 "application/json",
                 cancellationToken)
@@ -235,13 +262,23 @@ public sealed class R2ArchiveService(
         classAOperations++;
         uploadedBytes += manifestSignature.Length;
 
-        usage.RecordArchiveProgress(
-            uploadedBytes,
-            rows.LastUpRowId,
-            rows.LastOwnRowId);
+        // The manifest is the commit marker. Read it back before deleting anything,
+        // so a truncated or rejected upload leaves the local rows untouched.
+        await VerifyObjectAsync(client, settings, manifestKey, manifestBytes, cancellationToken)
+            .ConfigureAwait(false);
+        usage.RecordClassB(1);
+
+        var committed = await store.CommitArchiveBatchAsync(
+                batchId,
+                rows.LastUpRowId,
+                rows.LastOwnRowId,
+                uploadedBytes,
+                cancellationToken)
+            .ConfigureAwait(false);
+        usage.SyncArchiveState(committed.ArchivedBytes, committed.LastUpRowId, committed.LastOwnRowId);
 
         logger.LogInformation(
-            "Archived witness rows to R2. BatchId={BatchId}, UpRows={UpRows}, OwnRows={OwnRows}, Files={Files}, Bytes={Bytes}, ClassAOps={ClassAOps}",
+            "Archived and committed witness rows to R2. BatchId={BatchId}, UpRows={UpRows}, OwnRows={OwnRows}, Files={Files}, Bytes={Bytes}, ClassAOps={ClassAOps}",
             batchId,
             rows.Up.Count,
             rows.Own.Count,
@@ -250,6 +287,34 @@ public sealed class R2ArchiveService(
             classAOperations);
 
         return true;
+    }
+
+    private static async Task VerifyObjectAsync(
+        IAmazonS3 client,
+        ArchiveOptions settings,
+        string key,
+        byte[] expected,
+        CancellationToken cancellationToken)
+    {
+        using var response = await client.GetObjectAsync(
+                new GetObjectRequest
+                {
+                    BucketName = settings.Bucket,
+                    Key = key
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        await using var buffer = new MemoryStream();
+        await response.ResponseStream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        var actual = buffer.ToArray();
+        var expectedHash = Convert.ToHexString(SHA256.HashData(expected)).ToLowerInvariant();
+        var actualHash = Convert.ToHexString(SHA256.HashData(actual)).ToLowerInvariant();
+        if (!string.Equals(expectedHash, actualHash, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException(
+                $"R2 manifest verification failed for '{key}': expected {expectedHash}, got {actualHash}.");
+        }
     }
 
     private void EnsureClassABudget(ArchiveOptions settings)
@@ -342,12 +407,8 @@ public sealed class R2ArchiveService(
             rowId(rows[^1]));
     }
 
-    private static string CreateBatchId(DateTimeOffset now, ArchiveRows rows)
-    {
-        var up = rows.Up.Count == 0 ? "up-none" : $"up-{rows.Up[0].RowId}-{rows.Up[^1].RowId}";
-        var own = rows.Own.Count == 0 ? "own-none" : $"own-{rows.Own[0].RowId}-{rows.Own[^1].RowId}";
-        return $"{now:yyyyMMddTHHmmssfffZ}-{up}-{own}";
-    }
+    private static string CreateBatchId(ArchiveProgress progress) =>
+        $"up-{progress.LastUpRowId}_own-{progress.LastOwnRowId}";
 
     private sealed record ArchiveChunk(
         string Kind,

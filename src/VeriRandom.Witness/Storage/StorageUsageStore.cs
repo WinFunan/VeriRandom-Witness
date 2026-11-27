@@ -100,13 +100,13 @@ public sealed class StorageUsageStore
         }
     }
 
-    /// <summary>Count bytes and advance row progress only after a complete batch.</summary>
-    public void RecordArchiveProgress(long archivedBytes, long lastUpRowId, long lastOwnRowId)
+    /// <summary>Reconcile the in-memory counters with the atomic archive_state row in SQLite.</summary>
+    public void SyncArchiveState(long archivedBytes, long lastUpRowId, long lastOwnRowId)
     {
         lock (_gate)
         {
             EnsureMonthLocked();
-            _state.ArchivedBytes += Math.Max(0, archivedBytes);
+            _state.ArchivedBytes = Math.Max(_state.ArchivedBytes, archivedBytes);
             _state.LastUpRowId = Math.Max(_state.LastUpRowId, lastUpRowId);
             _state.LastOwnRowId = Math.Max(_state.LastOwnRowId, lastOwnRowId);
             _state.UpdatedAtUtc = DateTimeOffset.UtcNow;
