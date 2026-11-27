@@ -10,6 +10,8 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.Configure<WitnessOptions>(
     builder.Configuration.GetSection(WitnessOptions.SectionName));
+builder.Services.Configure<ArchiveOptions>(
+    builder.Configuration.GetSection(ArchiveOptions.SectionName));
 
 builder.Services.ConfigureHttpJsonOptions(options => WitnessJson.Apply(options.SerializerOptions));
 
@@ -25,8 +27,11 @@ builder.WebHost.ConfigureKestrel(options =>
 
 builder.Services.AddSingleton<ISigningKeyProvider, PfxSigningKeyProvider>();
 builder.Services.AddSingleton<WitnessStore>();
+builder.Services.AddSingleton<StorageUsageStore>();
+builder.Services.AddSingleton<IStoragePressureGate, StoragePressureGate>();
 builder.Services.AddSingleton<AttestationService>();
 builder.Services.AddSingleton<OwnProofAttestationService>();
+builder.Services.AddHostedService<R2ArchiveService>();
 
 var app = builder.Build();
 
@@ -57,6 +62,7 @@ app.MapGet("/", () => Results.Text(
     "POST /v1/own-proofs/attest\n" +
     "GET  /v1/chains/head\n" +
     "GET  /v1/chains/{clientId}\n" +
+    "GET  /v1/storage\n" +
     "GET  /v1/keys\n" +
     "GET  /healthz\n",
     "text/plain; charset=utf-8"));
@@ -67,6 +73,7 @@ app.MapPost("/v1/proofs/attest", AttestEndpoint.HandleAsync);
 app.MapPost("/v1/own-proofs/attest", OwnProofAttestEndpoint.HandleAsync);
 app.MapGet("/v1/chains/head", ChainEndpoint.HandleByHeaderAsync);
 app.MapGet("/v1/chains/{clientId:guid}", ChainEndpoint.HandleByClientIdAsync);
+app.MapGet("/v1/storage", StorageEndpoint.Handle);
 
 app.Run();
 

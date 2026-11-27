@@ -577,6 +577,151 @@ public sealed class WitnessStore
         return new ChainHeads(up, own);
     }
 
+    public async Task<long> GetUnarchivedBytesAsync(
+        long afterUpRowId,
+        long afterOwnRowId,
+        CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+
+        await using var upCommand = connection.CreateCommand();
+        upCommand.CommandText = """
+            SELECT COALESCE(SUM(
+                length(proof_id) + length(client_id) + length(COALESCE(chain_hash, '')) +
+                length(proof_hash) + length(receipt) + length(chain_status) +
+                length(head_after_hash) + length(attested_at) + 128), 0)
+            FROM proofs
+            WHERE rowid > $afterRowId;
+            """;
+        upCommand.Parameters.AddWithValue("$afterRowId", afterUpRowId);
+        var upBytes = Convert.ToInt64(
+            await upCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0L);
+
+        await using var ownCommand = connection.CreateCommand();
+        ownCommand.CommandText = """
+            SELECT COALESCE(SUM(
+                length(proof_id) + length(client_id) + length(own_hash) +
+                length(up_chain_hash) + length(up_proof_hash) +
+                length(COALESCE(timestamp_token, '')) + length(receipt) +
+                length(chain_status) + length(head_after_hash) + length(attested_at) + 160), 0)
+            FROM own_proofs
+            WHERE rowid > $afterRowId;
+            """;
+        ownCommand.Parameters.AddWithValue("$afterRowId", afterOwnRowId);
+        var ownBytes = Convert.ToInt64(
+            await ownCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0L);
+
+        return upBytes + ownBytes;
+    }
+
+    public async Task<ArchiveRows> ReadArchiveRowsAsync(
+        long afterUpRowId,
+        long afterOwnRowId,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        limit = Math.Clamp(limit, 1, 10_000);
+        using var connection = Open();
+
+        var up = await ReadUpArchiveRowsAsync(connection, afterUpRowId, limit, cancellationToken)
+            .ConfigureAwait(false);
+        var own = await ReadOwnArchiveRowsAsync(connection, afterOwnRowId, limit, cancellationToken)
+            .ConfigureAwait(false);
+
+        return new ArchiveRows(
+            up,
+            own,
+            up.Count == 0 ? afterUpRowId : up[^1].RowId,
+            own.Count == 0 ? afterOwnRowId : own[^1].RowId);
+    }
+
+    private static async Task<List<ArchivedUpProof>> ReadUpArchiveRowsAsync(
+        SqliteConnection connection,
+        long afterRowId,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT rowid, proof_id, client_id, chain_index, chain_hash, proof_hash,
+                   receipt, chain_status, head_after_index, head_after_hash, breaks_after, attested_at
+            FROM proofs
+            WHERE rowid > $afterRowId
+            ORDER BY rowid
+            LIMIT $limit;
+            """;
+        command.Parameters.AddWithValue("$afterRowId", afterRowId);
+        command.Parameters.AddWithValue("$limit", limit);
+
+        var rows = new List<ArchivedUpProof>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            rows.Add(new ArchivedUpProof(
+                reader.GetInt64(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6),
+                reader.GetString(7),
+                reader.GetInt64(8),
+                reader.GetString(9),
+                (int)reader.GetInt64(10),
+                reader.GetString(11)));
+        }
+
+        return rows;
+    }
+
+    private static async Task<List<ArchivedOwnProof>> ReadOwnArchiveRowsAsync(
+        SqliteConnection connection,
+        long afterRowId,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT rowid, proof_id, client_id, own_index, own_hash,
+                   up_chain_index, up_chain_hash, up_proof_hash,
+                   pulse_index, sequence, timestamp_token, receipt, chain_status,
+                   head_after_index, head_after_hash, breaks_after, attested_at
+            FROM own_proofs
+            WHERE rowid > $afterRowId
+            ORDER BY rowid
+            LIMIT $limit;
+            """;
+        command.Parameters.AddWithValue("$afterRowId", afterRowId);
+        command.Parameters.AddWithValue("$limit", limit);
+
+        var rows = new List<ArchivedOwnProof>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            rows.Add(new ArchivedOwnProof(
+                reader.GetInt64(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                reader.GetString(4),
+                reader.GetInt64(5),
+                reader.GetString(6),
+                reader.GetString(7),
+                reader.GetInt64(8),
+                reader.GetInt64(9),
+                reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.GetString(11),
+                reader.GetString(12),
+                reader.GetInt64(13),
+                reader.GetString(14),
+                (int)reader.GetInt64(15),
+                reader.GetString(16)));
+        }
+
+        return rows;
+    }
+
     private SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connectionString);

@@ -103,6 +103,34 @@ git push -u origin main
 - 新证明如果带 `candidatePoolCommitment`，服务端用 payload 里的候选池重算比对
 - 旧版本证明的 `inputHash` 仍由服务端重算；不依赖 `ProofConsistency` 的“仅当前版本可检查”判断
 
+## R2 归档与压力保护
+
+配置 `Archive:Enabled=true` 后，服务会定期把新增的 Up/Own 行导出为 gzip JSONL 分片，上传到 Cloudflare R2。达到 `TriggerBytes`（默认 500 MiB 未归档数据）才执行归档；每个分片默认 64 MiB，最后上传 `manifest.json` 和 detached `manifest.sig`。
+
+必要配置：
+
+```text
+Archive__Enabled=true
+Archive__Endpoint=https://<account-id>.r2.cloudflarestorage.com
+Archive__Bucket=<bucket>
+R2_ACCESS_KEY_ID=<access-key>
+R2_SECRET_ACCESS_KEY=<secret-key>
+```
+
+凭据只从环境变量读取，不写入 `appsettings.json`，也不进日志。
+
+保护阈值：
+
+- `SlowAtBytes` 默认 4.5 GiB：开始延迟每次存证请求
+- `HaltAtBytes` 默认 5 GiB：返回 503 `storage_exhausted`
+- `FreeClassALimit` / `FreeClassBLimit`：R2 免费操作数
+- `SlowAtOperationRatio` 默认 0.8：达到 80% 操作额度开始减速
+- `SlowDelaySeconds`：每次慢速请求的延迟，默认 30 秒
+
+慢速/停止只影响 `POST /v1/proofs/attest` 和 `POST /v1/own-proofs/attest`；链头查询、`/v1/storage` 和 `/healthz` 仍然可用，便于人工处理。
+
+R2 桶已有历史对象时，设置 `Archive:InitialArchivedBytes` 作为初始占用；本地 `storage-usage.json` 记录已上传字节和 Class A/B 计数。归档失败不会推进 `LastUpRowId`/`LastOwnRowId`，会按下一个间隔重试；当前实现只归档，不自动删除本地行。
+
 ## API
 
 ### `POST /v1/proofs/attest`
@@ -224,6 +252,31 @@ X-SecRandom-Client-Id: <guid>
 ### `GET /healthz`
 
 数据库可读且密钥已加载时返回 200；否则返回 503。
+
+### `GET /v1/storage`
+
+返回 R2 归档占用、A/B 操作计数和当前压力级别：
+
+```json
+{
+  "enabled": true,
+  "level": "normal",
+  "month": "2026-11",
+  "archivedBytes": 123456789,
+  "slowAtBytes": 4831838208,
+  "haltAtBytes": 5368709120,
+  "classA": 42,
+  "classALimit": 1000000,
+  "classB": 0,
+  "classBLimit": 10000000,
+  "slowAtOperationRatio": 0.8,
+  "lastUpRowId": 1000,
+  "lastOwnRowId": 1000,
+  "updatedAtUtc": "2026-11-27T..."
+}
+```
+
+`level` 为 `normal` / `slow` / `halt`。
 
 ## 客户端如何提交 Own 证明
 

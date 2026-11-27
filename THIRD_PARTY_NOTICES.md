@@ -42,3 +42,6 @@ The test project also references **BouncyCastle.Cryptography** (MIT) to keep
 the receipt contract tests independent of the host's Windows CNG provider.
 BouncyCastle is a test-only dependency and is not part of the published
 service.
+
+The witness service references **AWSSDK.S3** (Apache-2.0) for the optional
+Cloudflare R2 archive uploads.

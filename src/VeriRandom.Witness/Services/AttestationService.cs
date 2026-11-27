@@ -17,8 +17,11 @@ namespace VeriRandom.Witness.Services;
 public sealed class AttestationService(
     WitnessStore store,
     ISigningKeyProvider keyProvider,
-    ILogger<AttestationService> logger)
+    ILogger<AttestationService> logger,
+    IStoragePressureGate? pressureGate = null)
 {
+    private readonly IStoragePressureGate _pressureGate = pressureGate ?? NoopStoragePressureGate.Instance;
+
     private static readonly HashSet<string> SupportedProofFormats = new(StringComparer.Ordinal)
     {
         DrawProof.FormatV1,
@@ -43,6 +46,8 @@ public sealed class AttestationService(
         DrawProof proof,
         CancellationToken cancellationToken)
     {
+        await _pressureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         var stopwatch = Stopwatch.StartNew();
 
         ValidateBasic(proof);

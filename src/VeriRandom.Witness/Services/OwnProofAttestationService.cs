@@ -16,13 +16,18 @@ namespace VeriRandom.Witness.Services;
 public sealed class OwnProofAttestationService(
     WitnessStore store,
     ISigningKeyProvider keyProvider,
-    ILogger<OwnProofAttestationService> logger)
+    ILogger<OwnProofAttestationService> logger,
+    IStoragePressureGate? pressureGate = null)
 {
+    private readonly IStoragePressureGate _pressureGate = pressureGate ?? NoopStoragePressureGate.Instance;
+
     public async Task<OwnAttestResult> AttestAsync(
         string clientId,
         OwnProof own,
         CancellationToken cancellationToken)
     {
+        await _pressureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         var stopwatch = Stopwatch.StartNew();
         ValidateBasic(own);
 
