@@ -57,6 +57,37 @@ public sealed class VerificationCompatibilityTests
     }
 
     [Fact]
+    public async Task LotteryOrchestrated_IsAccepted()
+    {
+        var (service, _, clientId) = CreateService();
+        var input = new VerificationDrawInput
+        {
+            Kind = VerificationDrawKind.Prize,
+            SamplingMode = VerificationSamplingMode.SequentialOrder,
+            AlgorithmProfile = VerificationAlgorithmProfile.LotteryOrchestrated,
+            Count = 2,
+            Candidates =
+            [
+                new VerificationCandidate(Guid.NewGuid(), 0, 1, false),
+                new VerificationCandidate(Guid.NewGuid(), 0, 2, false)
+            ],
+            AuditPayload = Audit("prize", 2)
+        };
+
+        var proof = TestProofs.CreateFromInput(
+            input,
+            Guid.NewGuid(),
+            DateTimeOffset.UtcNow,
+            engineVersion: VerificationWireCodec.OrchestratedAlgorithmEngineVersion,
+            format: DrawProof.FormatV2,
+            chainIndex: 1);
+
+        var result = await service.AttestAsync(clientId, proof, CancellationToken.None);
+
+        Assert.Equal("genesis", result.Status);
+    }
+
+    [Fact]
     public async Task GroupUniform_IsAccepted()
     {
         var (service, _, clientId) = CreateService();
