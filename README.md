@@ -8,16 +8,18 @@
 
 - `POST /v1/proofs/attest`：普通 `OfflineReproducible` 证明的重放、校验、签名、链锚
 - `POST /v1/own-proofs/attest`：Own 参考链节点锚定，要求对应的 Up 证明已锚定
+- `POST /v1/online-draws`：在线抽取，服务端用本地 CSPRNG 产生熵、计算结果并返回 `OnlineWitnessed` proof 和熵
+- `POST /v1/notarizations`：旧名称兼容别名，处理逻辑与 `/v1/online-draws` 相同
 - `GET /v1/chains/head`、`GET /v1/chains/{clientId}`：显式查询 Up / Own 链头
 - `GET /v1/keys`：`keyId` 和 SPKI 公钥（用于填进客户端）
 - `GET /healthz`：数据库和密钥健康检查
 - SQLite 幂等存储：`proofId` 重复提交返回原回执
 - 链状态：`genesis` / `continuous` / `duplicate` / `behind` / `gap` / `broken` / `conflict` / `unchained`
-- xUnit 测试：内核重放、结果一致性、回执签名与绑定、链锚
+- xUnit 测试：内核重放、结果一致性、回执签名与绑定、链锚、在线抽取
 
 暂不包含：
 
-- 正式公证 `POST /v1/notarizations`
+- 正式公证语义的独立账本：`/v1/notarizations` 只是在线抽取的兼容别名
 - RFC 3161 TSA（客户端自己申请，服务端不需要）
 - 透明度日志 / Merkle root 发布
 - 限流、配额、管理后台
@@ -138,7 +140,7 @@ R2_SECRET_ACCESS_KEY=<secret-key>
 - `TriggerBytes`：未归档数据达到多少字节才归档，默认 500 MiB
 - `RowsPerBatch` / `MaxBatchesPerRun`：单批行数和单轮最多批次，默认 5000 / 100
 
-慢速/停止只影响 `POST /v1/proofs/attest` 和 `POST /v1/own-proofs/attest`；链头查询、`/v1/storage` 和 `/healthz` 仍然可用，便于人工处理。
+慢速/停止影响 `POST /v1/proofs/attest`、`POST /v1/own-proofs/attest` 和 `POST /v1/online-draws`；链头查询、`/v1/storage` 和 `/healthz` 仍然可用，便于人工处理。
 
 R2 桶已有历史对象时，设置 `Archive:InitialArchivedBytes` 作为初始占用；本地 `storage-usage.json` 记录已上传字节和 Class A/B 计数，归档提交后会和 `archive_state` 对账。校验 manifest 的 `GetObject` 会计入 Class B 操作。
 
@@ -179,6 +181,74 @@ Content-Type: application/json
 ```json
 { "error": "proof_inconsistent", "detail": "..." }
 ```
+
+### `POST /v1/online-draws`
+
+在线抽取：客户端提交一个**零种子**的请求帧和匿名审计数据，服务端锁定请求、用自己的 CSPRNG 生成熵、计算结果并返回完整的 `OnlineWitnessed` proof。旧路径 `POST /v1/notarizations` 保留为同一处理逻辑的兼容别名。
+
+请求头：
+
+```text
+X-SecRandom-Client-Id: <guid>
+Content-Type: application/json
+```
+
+请求体：
+
+```json
+{
+  "proofId": "<guid>",
+  "parentProofId": "<guid-or-null>",
+  "inputHash": "<base64url>",
+  "zeroSeedRequest": "<base64url>",
+  "auditPayload": "<base64url>",
+  "clientNonce": "<base64url-32-bytes>",
+  "algorithmSpecId": "secrandom-spec/...",
+  "algorithmSpecHash": "<hex>",
+  "algorithmEngineVersion": "3.6.0",
+  "algorithmId": "secrandom-...",
+  "candidatePoolCommitment": "<base64url>",
+  "rosterDigest": "<optional>",
+  "context": { "...": "DrawProofContext" },
+  "entropySource": "server-csprng"
+}
+```
+
+约束：
+
+- `zeroSeedRequest` 必须是规范编码的单个 `SRDQ` 请求帧，种子 32 字节全零；服务端会重新编码并逐字节比对
+- `inputHash` 必须由请求帧 + `auditPayload` 重算一致
+- `candidatePoolCommitment` 必须同时匹配请求帧和 `context.candidatePoolCommitment`
+- `context.roster.digest` 必须与 `rosterDigest` 一致
+- 只接受 `entropySource = "server-csprng"`。信标熵由客户端自己获取和验证，本接口不会请求 NIST Beacon、drand 或 random.org
+- 只支持采样类模式（`HistoryBalancedWeighted`、`WeightedWithoutReplacement`、`InventoryPermutation`、`GroupUniform`）；`SequentialOrder` 不消耗随机数，不属于在线抽取
+- 引擎版本按正式 v3 规则：普通采样 `3.6.0`，`GroupUniform` 为 `3.7.0`
+- `algorithmSpecId` / `algorithmSpecHash` 必须能在当前内核的规格注册表中解析
+
+服务端先写入 `online_draws` 锁定行（包含 `ticketId`、服务端 nonce 和请求哈希），再计算结果。进程在计算中途退出时，用相同 `proofId` 和相同请求重试会复用原来的熵和 ticket，不会重新抽取；相同 `proofId` 携带不同请求返回 `409 proof_id_conflict`。
+
+成功响应：
+
+```json
+{
+  "proof": { "...": "OnlineWitnessed DrawProof (format v3)" },
+  "ticketId": "<32-hex>",
+  "keyId": "p256-...",
+  "entropy": "<base64url-32-bytes>",
+  "seed": "<base64url-32-bytes>",
+  "entropySource": "server-csprng"
+}
+```
+
+`entropy` 是服务端 CSPRNG 产生的 32 字节贡献，同时写入签名后的 lock receipt（`serverNonce`）。`seed` 是真正传给抽取内核的种子，由 `inputHash`、`ticketId`、`clientNonce` 和 `entropy` 一起通过 `VerificationSeedDerivation.DeriveOnline` 派生；客户端可以从 `proof.witness.challenge` 的 lock receipt 独立重算并核对。proof payload 里的种子保持全零，种子和熵不重复写入 payload。
+
+proof 中：
+
+- `proof.witness.challenge`：签名的在线抽取 lock receipt（`role = "server-notary-lock"`）
+- `proof.witness.receipt`：最终回执（`role = "server-notary"`）
+- `proof.context`：请求中的上下文，已纳入 v3 canonical proof hash
+
+常见错误：`entropy_source_not_supported`、`seed_not_zero`、`request_not_canonical`、`input_hash_mismatch`、`algorithm_engine_mismatch`、`algorithm_specification_mismatch`、`candidate_pool_commitment_mismatch`、`proof_id_conflict`、`online_orchestrated_not_supported`。
 
 ### `POST /v1/own-proofs/attest`
 
@@ -260,7 +330,8 @@ X-SecRandom-Client-Id: <guid>
   "publicKey": "<SPKI base64>",
   "publicKeyFormat": "spki-base64",
   "tokenFormat": "base64url(json-payload).base64url(der-signature)",
-  "attestationUrl": "/v1/proofs/attest"
+  "attestationUrl": "/v1/proofs/attest",
+  "onlineDrawUrl": "/v1/online-draws"
 }
 ```
 

@@ -12,6 +12,7 @@ public static class KeysEndpoint
             publicKey = keyProvider.PublicKeySpkiBase64,
             publicKeyFormat = "spki-base64",
             tokenFormat = "base64url(json-payload).base64url(der-signature)",
-            attestationUrl = "/v1/proofs/attest"
+            attestationUrl = "/v1/proofs/attest",
+            onlineDrawUrl = "/v1/online-draws"
         });
 }

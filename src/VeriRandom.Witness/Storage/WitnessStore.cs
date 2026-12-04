@@ -140,6 +140,36 @@ public sealed class WitnessStore
                 created_at       TEXT NOT NULL,
                 completed_at     TEXT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS online_draws (
+                proof_id                 TEXT PRIMARY KEY,
+                client_id                TEXT NOT NULL,
+                status                   TEXT NOT NULL,
+                request_hash             TEXT NOT NULL,
+                input_hash               TEXT NOT NULL,
+                audit_hash               TEXT NOT NULL,
+                client_nonce             TEXT NOT NULL,
+                server_nonce             TEXT NOT NULL,
+                ticket_id                TEXT NOT NULL,
+                zero_seed_request        TEXT NOT NULL,
+                audit_payload            TEXT NOT NULL,
+                context_json             TEXT NULL,
+                algorithm_id             TEXT NOT NULL,
+                algorithm_engine_version TEXT NOT NULL,
+                algorithm_spec_id        TEXT NULL,
+                algorithm_spec_hash      TEXT NULL,
+                candidate_pool_commitment TEXT NULL,
+                roster_digest            TEXT NULL,
+                parent_proof_id          TEXT NULL,
+                proof_json               TEXT NULL,
+                lock_receipt             TEXT NULL,
+                receipt                  TEXT NULL,
+                created_at               TEXT NOT NULL,
+                completed_at             TEXT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS ix_online_draws_client
+                ON online_draws(client_id);
             """;
         command.ExecuteNonQuery();
 
@@ -611,6 +641,124 @@ public sealed class WitnessStore
         var own = await ReadOwnHeadAsync(connection, transaction, clientId, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new ChainHeads(up, own);
+    }
+
+    public async Task<OnlineDrawRecord?> GetOnlineDrawAsync(
+        Guid proofId,
+        CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        return await FindOnlineDrawAsync(connection, null, proofId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Durably records the server nonce and ticket before the draw is computed. If the process dies
+    ///     after this point, retrying the same ProofId reuses the stored entropy instead of drawing again.
+    /// </summary>
+    public async Task<OnlineDrawRecord> BeginOnlineDrawAsync(
+        OnlineDrawRecord record,
+        CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+
+        var existing = await FindOnlineDrawAsync(connection, transaction, record.ProofId, cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is not null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return existing;
+        }
+
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO online_draws (
+                    proof_id, client_id, status, request_hash, input_hash, audit_hash,
+                    client_nonce, server_nonce, ticket_id, zero_seed_request, audit_payload,
+                    context_json, algorithm_id, algorithm_engine_version, algorithm_spec_id,
+                    algorithm_spec_hash, candidate_pool_commitment, roster_digest,
+                    parent_proof_id, proof_json, lock_receipt, receipt, created_at, completed_at)
+                VALUES (
+                    $proofId, $clientId, $status, $requestHash, $inputHash, $auditHash,
+                    $clientNonce, $serverNonce, $ticketId, $zeroSeedRequest, $auditPayload,
+                    $contextJson, $algorithmId, $algorithmEngineVersion, $algorithmSpecId,
+                    $algorithmSpecHash, $candidatePoolCommitment, $rosterDigest,
+                    $parentProofId, NULL, NULL, NULL, $createdAt, NULL);
+                """;
+            command.Parameters.AddWithValue("$proofId", record.ProofId.ToString("D"));
+            command.Parameters.AddWithValue("$clientId", record.ClientId);
+            command.Parameters.AddWithValue("$status", record.Status);
+            command.Parameters.AddWithValue("$requestHash", record.RequestHash);
+            command.Parameters.AddWithValue("$inputHash", record.InputHash);
+            command.Parameters.AddWithValue("$auditHash", record.AuditHash);
+            command.Parameters.AddWithValue("$clientNonce", record.ClientNonce);
+            command.Parameters.AddWithValue("$serverNonce", record.ServerNonce);
+            command.Parameters.AddWithValue("$ticketId", record.TicketId);
+            command.Parameters.AddWithValue("$zeroSeedRequest", record.ZeroSeedRequest);
+            command.Parameters.AddWithValue("$auditPayload", record.AuditPayload);
+            command.Parameters.AddWithValue("$contextJson", (object?)record.ContextJson ?? DBNull.Value);
+            command.Parameters.AddWithValue("$algorithmId", record.AlgorithmId);
+            command.Parameters.AddWithValue("$algorithmEngineVersion", record.AlgorithmEngineVersion);
+            command.Parameters.AddWithValue("$algorithmSpecId", (object?)record.AlgorithmSpecId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$algorithmSpecHash", (object?)record.AlgorithmSpecHash ?? DBNull.Value);
+            command.Parameters.AddWithValue("$candidatePoolCommitment", (object?)record.CandidatePoolCommitment ?? DBNull.Value);
+            command.Parameters.AddWithValue("$rosterDigest", (object?)record.RosterDigest ?? DBNull.Value);
+            command.Parameters.AddWithValue("$parentProofId", record.ParentProofId?.ToString("D") ?? (object)DBNull.Value);
+            command.Parameters.AddWithValue("$createdAt", record.CreatedAt);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return record;
+    }
+
+    public async Task<OnlineDrawRecord> CompleteOnlineDrawAsync(
+        Guid proofId,
+        string proofJson,
+        string lockReceipt,
+        string receipt,
+        CancellationToken cancellationToken)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+
+        var existing = await FindOnlineDrawAsync(connection, transaction, proofId, cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is null)
+            throw new InvalidOperationException($"Online draw '{proofId:D}' does not exist.");
+
+        if (string.Equals(existing.Status, "completed", StringComparison.Ordinal))
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return existing;
+        }
+
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE online_draws
+                SET status = 'completed',
+                    proof_json = $proofJson,
+                    lock_receipt = $lockReceipt,
+                    receipt = $receipt,
+                    completed_at = $completedAt
+                WHERE proof_id = $proofId;
+                """;
+            command.Parameters.AddWithValue("$proofJson", proofJson);
+            command.Parameters.AddWithValue("$lockReceipt", lockReceipt);
+            command.Parameters.AddWithValue("$receipt", receipt);
+            command.Parameters.AddWithValue("$completedAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("$proofId", proofId.ToString("D"));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var completed = await FindOnlineDrawAsync(connection, transaction, proofId, cancellationToken)
+            .ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return completed ?? throw new InvalidOperationException($"Online draw '{proofId:D}' disappeared after commit.");
     }
 
     public async Task<long> GetUnarchivedBytesAsync(
@@ -1094,6 +1242,58 @@ public sealed class WitnessStore
         command.CommandText = "PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;";
         command.ExecuteNonQuery();
         return connection;
+    }
+
+    private static async Task<OnlineDrawRecord?> FindOnlineDrawAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        Guid proofId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        if (transaction is not null)
+            command.Transaction = transaction;
+        command.CommandText = """
+            SELECT proof_id, client_id, status, request_hash, input_hash, audit_hash,
+                   client_nonce, server_nonce, ticket_id, zero_seed_request, audit_payload,
+                   context_json, algorithm_id, algorithm_engine_version, algorithm_spec_id,
+                   algorithm_spec_hash, candidate_pool_commitment, roster_digest,
+                   parent_proof_id, created_at, proof_json, lock_receipt, receipt, completed_at
+            FROM online_draws
+            WHERE proof_id = $proofId
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$proofId", proofId.ToString("D"));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            return null;
+
+        return new OnlineDrawRecord(
+            Guid.Parse(reader.GetString(0)),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.GetString(4),
+            reader.GetString(5),
+            reader.GetString(6),
+            reader.GetString(7),
+            reader.GetString(8),
+            reader.GetString(9),
+            reader.GetString(10),
+            reader.IsDBNull(11) ? null : reader.GetString(11),
+            reader.GetString(12),
+            reader.GetString(13),
+            reader.IsDBNull(14) ? null : reader.GetString(14),
+            reader.IsDBNull(15) ? null : reader.GetString(15),
+            reader.IsDBNull(16) ? null : reader.GetString(16),
+            reader.IsDBNull(17) ? null : reader.GetString(17),
+            reader.IsDBNull(18) ? null : Guid.Parse(reader.GetString(18)),
+            reader.GetString(19),
+            reader.IsDBNull(20) ? null : reader.GetString(20),
+            reader.IsDBNull(21) ? null : reader.GetString(21),
+            reader.IsDBNull(22) ? null : reader.GetString(22),
+            reader.IsDBNull(23) ? null : reader.GetString(23));
     }
 
     private static async Task<StoredProof?> FindProofAsync(

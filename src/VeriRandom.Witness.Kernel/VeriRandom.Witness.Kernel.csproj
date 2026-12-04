@@ -33,6 +33,7 @@
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\ProofReplayService.cs" Link="Services\ProofReplayService.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationAlgorithmSpecification.cs" Link="Services\VerificationAlgorithmSpecification.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationChaCha20Random.cs" Link="Services\VerificationChaCha20Random.cs" />
+    <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationSeedDerivation.cs" Link="Services\VerificationSeedDerivation.cs" />
     <Compile Include="$(VeriRandomRoot)\SecRandom.Core\Services\Verification\VerificationWireCodec.cs" Link="Services\VerificationWireCodec.cs" />
   </ItemGroup>
 </Project>

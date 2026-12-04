@@ -1,0 +1,27 @@
+namespace VeriRandom.Witness.Storage;
+
+public sealed record OnlineDrawRecord(
+    Guid ProofId,
+    string ClientId,
+    string Status,
+    string RequestHash,
+    string InputHash,
+    string AuditHash,
+    string ClientNonce,
+    string ServerNonce,
+    string TicketId,
+    string ZeroSeedRequest,
+    string AuditPayload,
+    string? ContextJson,
+    string AlgorithmId,
+    string AlgorithmEngineVersion,
+    string? AlgorithmSpecId,
+    string? AlgorithmSpecHash,
+    string? CandidatePoolCommitment,
+    string? RosterDigest,
+    Guid? ParentProofId,
+    string CreatedAt,
+    string? ProofJson,
+    string? LockReceipt,
+    string? Receipt,
+    string? CompletedAt);

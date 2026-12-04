@@ -31,6 +31,7 @@ builder.Services.AddSingleton<StorageUsageStore>();
 builder.Services.AddSingleton<IStoragePressureGate, StoragePressureGate>();
 builder.Services.AddSingleton<AttestationService>();
 builder.Services.AddSingleton<OwnProofAttestationService>();
+builder.Services.AddSingleton<OnlineDrawService>();
 builder.Services.AddHostedService<R2ArchiveService>();
 
 var app = builder.Build();
@@ -60,6 +61,7 @@ app.MapGet("/", () => Results.Text(
     "VeriRandom Witness\n" +
     "POST /v1/proofs/attest\n" +
     "POST /v1/own-proofs/attest\n" +
+    "POST /v1/online-draws\n" +
     "GET  /v1/chains/head\n" +
     "GET  /v1/chains/{clientId}\n" +
     "GET  /v1/storage\n" +
@@ -71,6 +73,9 @@ app.MapGet("/healthz", HealthEndpoint.Handle);
 app.MapGet("/v1/keys", KeysEndpoint.Handle);
 app.MapPost("/v1/proofs/attest", AttestEndpoint.HandleAsync);
 app.MapPost("/v1/own-proofs/attest", OwnProofAttestEndpoint.HandleAsync);
+app.MapPost("/v1/online-draws", OnlineDrawEndpoint.HandleAsync);
+// Legacy name kept as an alias while clients move to the online-draw wording.
+app.MapPost("/v1/notarizations", OnlineDrawEndpoint.HandleAsync);
 app.MapGet("/v1/chains/head", ChainEndpoint.HandleByHeaderAsync);
 app.MapGet("/v1/chains/{clientId:guid}", ChainEndpoint.HandleByClientIdAsync);
 app.MapGet("/v1/storage", StorageEndpoint.Handle);
