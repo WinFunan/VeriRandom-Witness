@@ -9,7 +9,7 @@
 - `POST /v1/proofs/attest`：普通 `OfflineReproducible` 证明的重放、校验、签名、链锚
 - `POST /v1/own-proofs/attest`：Own 参考链节点锚定，要求对应的 Up 证明已锚定
 - `POST /v1/online-draws`：在线抽取，服务端用本地 CSPRNG 产生熵、计算结果并返回 `OnlineWitnessed` proof 和熵
-- `POST /v1/notarizations`：旧名称兼容别名，处理逻辑与 `/v1/online-draws` 相同
+- `POST /v1/notarizations`：旧路径别名，处理逻辑与 `/v1/online-draws` 相同，但请求体仍需新字段
 - `GET /v1/chains/head`、`GET /v1/chains/{clientId}`：显式查询 Up / Own 链头
 - `GET /v1/keys`：`keyId` 和 SPKI 公钥（用于填进客户端）
 - `GET /healthz`：数据库和密钥健康检查
@@ -184,7 +184,7 @@ Content-Type: application/json
 
 ### `POST /v1/online-draws`
 
-在线抽取：客户端提交一个**零种子**的请求帧和匿名审计数据，服务端锁定请求、用自己的 CSPRNG 生成熵、计算结果并返回完整的 `OnlineWitnessed` proof。旧路径 `POST /v1/notarizations` 保留为同一处理逻辑的兼容别名。
+在线抽取：客户端提交一个**零种子**的请求帧和匿名审计数据，服务端锁定请求、用自己的 CSPRNG 生成熵、计算结果并返回完整的 `OnlineWitnessed` proof。旧路径 `POST /v1/notarizations` 保留为同一处理逻辑的路径别名；它不兼容旧版缺少 context、算法规格和候选池承诺的请求体。
 
 请求头：
 
